@@ -8,6 +8,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
@@ -20,22 +21,40 @@ import net.minecraft.world.phys.EntityHitResult;
 import org.jetbrains.annotations.Nullable;
 
 public class AttributeSwapMod implements ClientModInitializer {
-    private static KeyMapping toggleKey;
+    private static KeyMapping toggleKey1;
+    private static KeyMapping toggleKey2;
+    private static KeyMapping toggleKey3;
+
     private static int pendingReturnSlot = -1;
     private static int returnDelayTicks = 0;
 
     @Override
     public void onInitializeClient() {
         AttributeSwapConfig.load();
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
 
         KeyMapping.Category category = KeyMapping.Category.register(
                 Identifier.fromNamespaceAndPath("attributeswap", "main")
         );
 
-        toggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.attributeswap.toggle",
+        toggleKey1 = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.attributeswap.toggle1",
                 InputConstants.Type.KEYBOARD,
-                InputConstants.KEY_G,
+                cfg.key1,
+                category
+        ));
+
+        toggleKey2 = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.attributeswap.toggle2",
+                InputConstants.Type.KEYBOARD,
+                cfg.key2,
+                category
+        ));
+
+        toggleKey3 = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.attributeswap.toggle3",
+                InputConstants.Type.KEYBOARD,
+                cfg.key3,
                 category
         ));
 
@@ -44,18 +63,17 @@ public class AttributeSwapMod implements ClientModInitializer {
         AttackEntityCallback.EVENT.register(this::onAttackEntity);
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            while (toggleKey.consumeClick()) {
-                AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
-                boolean nextState = !(cfg.enabled1 || cfg.enabled2 || cfg.enabled3);
-                cfg.enabled1 = nextState;
-                AttributeSwapConfig.save();
-                sendEnabledState();
-
-                if (client.player != null) {
-                    client.player.sendOverlayMessage(
-                            Component.literal("§6[AttributeSwap] §f" + (nextState ? "§a已开启" : "§c已关闭"))
-                    );
-                }
+            while (toggleKey1.consumeClick()) {
+                cfg.enabled1 = !cfg.enabled1;
+                onPresetToggled(client, cfg.name1, cfg.enabled1);
+            }
+            while (toggleKey2.consumeClick()) {
+                cfg.enabled2 = !cfg.enabled2;
+                onPresetToggled(client, cfg.name2, cfg.enabled2);
+            }
+            while (toggleKey3.consumeClick()) {
+                cfg.enabled3 = !cfg.enabled3;
+                onPresetToggled(client, cfg.name3, cfg.enabled3);
             }
 
             if (returnDelayTicks > 0) {
@@ -66,6 +84,31 @@ public class AttributeSwapMod implements ClientModInitializer {
                 }
             }
         });
+    }
+
+    private void onPresetToggled(Minecraft client, String presetName, boolean enabled) {
+        AttributeSwapConfig.save();
+        sendEnabledState();
+        if (client.player != null) {
+            String displayName = (presetName == null || presetName.isBlank()) ? "未命名预设" : presetName;
+            client.player.sendOverlayMessage(
+                    Component.literal("§6[" + displayName + "] §f" + (enabled ? "§a已开启" : "§c已关闭"))
+            );
+        }
+    }
+
+    public static void syncKeyMappingsFromConfig() {
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+        if (toggleKey1 != null) {
+            toggleKey1.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key1));
+        }
+        if (toggleKey2 != null) {
+            toggleKey2.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key2));
+        }
+        if (toggleKey3 != null) {
+            toggleKey3.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key3));
+        }
+        KeyMapping.resetMapping();
     }
 
     private InteractionResult onAttackEntity(
