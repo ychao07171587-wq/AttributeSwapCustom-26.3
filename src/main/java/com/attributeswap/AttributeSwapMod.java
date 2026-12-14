@@ -62,9 +62,26 @@ public class AttributeSwapMod implements ClientModInitializer {
         ));
 
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> sendEnabledState());
-
         AttackEntityCallback.EVENT.register(this::onAttackEntity);
 
+        // 1. 在 Tick 开始时（原版处理攻击按键之前）检测左键并瞬间切槽，确保属性零延迟生效
+        ClientTickEvents.START_CLIENT_TICK.register(client -> {
+            if (client.player != null && client.screen == null) {
+                boolean attackDown = client.options.keyAttack.isDown();
+                if (attackDown && !wasAttackDown && !swappedThisSwing) {
+                    tryTriggerSwap(client.player);
+                }
+                if (!attackDown) {
+                    swappedThisSwing = false;
+                }
+                wasAttackDown = attackDown;
+            } else {
+                wasAttackDown = false;
+                swappedThisSwing = false;
+            }
+        });
+
+        // 2. 在 Tick 结束时处理快捷键开关与 1 Tick 后的自动切回
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (toggleKey1.consumeClick()) {
                 cfg.enabled1 = !cfg.enabled1;
@@ -79,22 +96,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                 onPresetToggled(client, cfg.name3, cfg.enabled3);
             }
 
-            // 监听左键按下瞬间（无论对着空气挥击 Spear Dashing 还是打实体都 0 延迟秒切）
-            if (client.player != null) {
-                boolean attackDown = client.options.keyAttack.isDown();
-                if (attackDown && !wasAttackDown && !swappedThisSwing) {
-                    tryTriggerSwap(client.player);
-                }
-                if (!attackDown) {
-                    swappedThisSwing = false;
-                }
-                wasAttackDown = attackDown;
-            } else {
-                wasAttackDown = false;
-                swappedThisSwing = false;
-            }
-
-            // 1 tick 后瞬切回原槽位，绕过长矛冷却，实现连续 Spear Dashing
             if (returnDelayTicks > 0) {
                 returnDelayTicks--;
                 if (returnDelayTicks == 0 && pendingReturnSlot != -1) {
@@ -149,6 +150,11 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private void tryTriggerSwap(Player player) {
+        // 防止在尚未切回原槽位时重复触发，避免覆盖 pendingReturnSlot 导致卡槽
+        if (returnDelayTicks > 0 || pendingReturnSlot != -1) {
+            return;
+        }
+
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
         Inventory inv = player.getInventory();
         int currentSlot = inv.getSelectedSlot(); // 0-8
