@@ -66,7 +66,7 @@ public class AttributeSwapMod implements ClientModInitializer {
 
 // 1. 在 Tick 开始时（原版处理攻击按键之前）检测左键并瞬间切槽，确保属性零延迟生效
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
-            if (client.player != null && client.getScreen() == null) {
+           if (client.player != null && client.mouseHandler.isMouseGrabbed()) {
                 boolean attackDown = client.options.keyAttack.isDown();
                 if (attackDown && !wasAttackDown && !swappedThisSwing) {
                     tryTriggerSwap(client.player);
