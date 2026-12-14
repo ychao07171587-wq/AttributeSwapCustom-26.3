@@ -1,49 +1,37 @@
 package com.attributeswap;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.ContainerInput;
 
 public class SlotSwapper {
-    private static int pendingReturnSlot = -1;
-    private static int returnDelayTicks = 0;
+    public static void swapSlots(int slotA, int slotB) {
+        Minecraft client = Minecraft.getInstance();
+        LocalPlayer player = client.player;
+        MultiPlayerGameMode gameMode = client.gameMode;
+        if (player == null || gameMode == null) return;
 
-    public static void onAttack(MinecraftClient client) {
-        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
-        if (!cfg.isAnyEnabled()) return;
+        int containerId = player.inventoryMenu.containerId;
+        if (slotA >= 0 && slotA < 9 && slotB >= 0 && slotB < 9) {
+            gameMode.handleContainerInput(containerId, slotA + 36, slotB, ContainerInput.SWAP, player);
+        } else if (slotA >= 9 && slotA < 36 && slotB >= 0 && slotB < 9) {
+            gameMode.handleContainerInput(containerId, slotA, slotB, ContainerInput.SWAP, player);
+        } else if (slotA >= 0 && slotA < 9 && slotB >= 9 && slotB < 36) {
+            gameMode.handleContainerInput(containerId, slotB, slotA, ContainerInput.SWAP, player);
+        }
+    }
 
-        PlayerEntity player = client.player;
+    public static void swapWithHotbar(int targetSlot) {
+        Minecraft client = Minecraft.getInstance();
+        LocalPlayer player = client.player;
         if (player == null) return;
 
-        int primaryIndex = cfg.getActivePrimarySlot() - 1;
-        int secondaryIndex = cfg.getActiveSecondarySlot() - 1;
+        Inventory inv = player.getInventory();
+        int currentHotbar = inv.getSelectedSlot();
+        if (targetSlot == currentHotbar) return;
 
-        if (primaryIndex == secondaryIndex) return;
-
-        int currentSlot = player.getInventory().getSelectedSlot();
-        if (currentSlot != primaryIndex) return;
-
-        player.getInventory().setSelectedSlot(secondaryIndex);
-        pendingReturnSlot = primaryIndex;
-        returnDelayTicks = 1;
-    }
-
-    public static void onClientTick(MinecraftClient client) {
-        if (pendingReturnSlot < 0) return;
-
-        if (returnDelayTicks > 0) {
-            returnDelayTicks--;
-            return;
-        }
-
-        PlayerEntity player = client.player;
-        if (player != null) {
-            player.getInventory().setSelectedSlot(pendingReturnSlot);
-        }
-        pendingReturnSlot = -1;
-    }
-
-    public static void reset() {
-        pendingReturnSlot = -1;
-        returnDelayTicks = 0;
+        swapSlots(currentHotbar, targetSlot);
     }
 }
