@@ -5,6 +5,9 @@ import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.world.entity.player.Inventory;
 
 public class SlotSwapper {
+    /**
+     * 只切换快捷栏高亮选中框（0-8）并通知服务器，绝不搬动物品位置
+     */
     public static void swapWithHotbar(int targetHotbarSlot) {
         Minecraft client = Minecraft.getInstance();
         if (client.player == null || client.getConnection() == null) {
