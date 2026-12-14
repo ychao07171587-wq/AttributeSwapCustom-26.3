@@ -21,10 +21,10 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static KeyMapping toggleKey2;
     private static KeyMapping toggleKey3;
 
-    // 连招状态机：0=空闲，1=已切到重锤等待缓冲挥击，2=已挥击等待停留后切回原栏位
+    // 连招状态机：0=空闲，1=已切到目标武器等待缓冲挥击，2=已挥击等待停留后切副栏位
     private static int comboStage = 0;
     private static int stageTimer = 0;
-    private static int maceSlot = -1;
+    private static int attackSlot = -1;
     private static int returnSlot = -1;
 
     private static boolean wasAttackDown = false;
@@ -74,7 +74,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         });
 
-        // 2. 分阶段执行：切到重锤 -> 真人缓冲延迟 -> 重锤挥击 -> 停留缓冲 -> 自动切回原栏位（胸甲）
+        // 2. 分阶段执行：切到目标武器 -> 真人缓冲延迟 -> 挥击 -> 停留缓冲 -> 切到副栏位
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (toggleKey1.consumeClick()) {
                 cfg.enabled1 = !cfg.enabled1;
@@ -95,19 +95,17 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
 
             if (comboStage == 1) {
-                // 阶段 1：等待缓冲时间结束，用重锤（Mace）真正砸下去
                 if (stageTimer > 0) {
                     stageTimer--;
                 }
                 if (stageTimer <= 0) {
-                    if (maceSlot >= 0) {
-                        SlotSwapper.swapWithHotbar(maceSlot);
+                    if (attackSlot >= 0) {
+                        SlotSwapper.swapWithHotbar(attackSlot);
                     }
                     performRealAttack(client);
 
-                    // 进入阶段 2：在重锤上停留几个 Tick 让重锤暴击判定结算，然后切回原本的格子（如 3 号胸甲）
                     int holdTicks = Math.max(1, cfg.postAttackHoldTicks);
-                    if (returnSlot >= 0 && returnSlot != maceSlot) {
+                    if (returnSlot >= 0 && returnSlot != attackSlot) {
                         comboStage = 2;
                         stageTimer = holdTicks;
                     } else {
@@ -115,7 +113,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                     }
                 }
             } else if (comboStage == 2) {
-                // 阶段 2：停留时间结束，自动切回原栏位（例如第 3 格胸甲）
                 if (stageTimer > 0) {
                     stageTimer--;
                 }
@@ -132,11 +129,6 @@ public class AttributeSwapMod implements ClientModInitializer {
     private void tryStartCombo(Minecraft client) {
         Player player = client.player;
         if (player == null) return;
-
-        // 如果当前手里已经拿着重锤（Mace），直接放行，0延迟正常左键砸人！
-        if (player.getMainHandItem().is(Items.MACE)) {
-            return;
-        }
 
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
         int slotA = -1;
@@ -157,49 +149,63 @@ public class AttributeSwapMod implements ClientModInitializer {
             return;
         }
 
-        // 自动识别预设的两个栏位里，哪一格放着重锤（Mace）！
-        // 这样不管你把重锤放在“主手栏位”还是“副切栏位（比如第8格）”，都能精准识别并切过去砸人！
-        int targetMaceSlot = -1;
-        int targetReturnSlot = player.getInventory().getSelectedSlot(); // 默认砸完切回你按左键前正在拿的格子（如第3格胸甲）
-
+        int currentSlot = player.getInventory().getSelectedSlot();
+        ItemStack currentItem = player.getMainHandItem();
         ItemStack stackA = player.getInventory().getItem(slotA);
         ItemStack stackB = (slotB >= 0 && slotB < 9) ? player.getInventory().getItem(slotB) : ItemStack.EMPTY;
 
-        if (stackB.is(Items.MACE)) {
-            targetMaceSlot = slotB;
-            targetReturnSlot = slotA;
-        } else if (stackA.is(Items.MACE)) {
-            targetMaceSlot = slotA;
-            if (slotB >= 0 && slotB < 9 && slotB != slotA) {
-                targetReturnSlot = slotB;
+        // 情况 1：你当前手里已经拿着重锤（Mace）
+        if (currentItem.is(Items.MACE)) {
+            // 如果当前预设包含风弹（Wind Charge）或其他副切栏位，且你就是想从重锤切过去：
+            if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) {
+                SlotSwapper.swapWithHotbar(slotB);
+                return;
+            }
+            if (stackA.is(Items.WIND_CHARGE) && currentSlot != slotA) {
+                SlotSwapper.swapWithHotbar(slotA);
+                return;
+            }
+            // 否则（比如在鞘翅重锤模式下直接拿重锤砸人），直接放行 0 延迟左键砸人！
+            return;
+        }
+
+        // 情况 2：你手里拿着其他物品（比如胸甲、长矛、风弹），按预设执行自动切武器挥击
+        int targetAttackSlot = slotA;
+        int targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
+
+        // 如果预设的两格里有一格是重锤，且当前不是长矛突进预设（即不包含风弹）：
+        // 优先切到重锤砸下去，砸完切回另一格（比如第3格胸甲）
+        if (!stackA.is(Items.WIND_CHARGE) && !stackB.is(Items.WIND_CHARGE)) {
+            if (stackB.is(Items.MACE)) {
+                targetAttackSlot = slotB;
+                targetReturnSlot = slotA;
+            } else if (stackA.is(Items.MACE)) {
+                targetAttackSlot = slotA;
+                targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
             }
         } else {
-            // 如果两格都没放重锤，则按默认顺序先切 slotA 攻击，再切 slotB
-            targetMaceSlot = slotA;
-            if (slotB >= 0 && slotB < 9) {
-                targetReturnSlot = slotB;
+            // 如果是长矛/重锤 + 风弹预设：按主手栏位攻击 -> 停留缓冲 -> 切到副切栏位（风弹）
+            targetAttackSlot = slotA;
+            targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
+        }
+
+        // 如果切过去的武器本身就是长矛（Spear），保留原版左键以触发 Lunge 突进；
+        // 如果是重锤（Mace），吞掉原始点击，等缓冲 1~2 Tick 拿稳后再砸下去
+        if (!player.getInventory().getItem(targetAttackSlot).is(Items.WIND_CHARGE)) {
+            while (client.options.keyAttack.consumeClick()) {
+                // 清空原始点击
             }
         }
 
-        // 吞掉原本在胸甲/其他物品上的这一次左键按下，防止提前空挥
-        while (client.options.keyAttack.consumeClick()) {
-            // 清空原始点击
-        }
+        SlotSwapper.swapWithHotbar(targetAttackSlot);
 
-        // 第 0 步：立刻切到重锤所在栏位（第 8 格）
-        SlotSwapper.swapWithHotbar(targetMaceSlot);
-
-        // 设置缓冲延迟（默认 2 Tick），模拟真人切出重锤后砸下的自然间隔
         int delay = Math.max(1, cfg.attackDelayTicks);
-        maceSlot = targetMaceSlot;
+        attackSlot = targetAttackSlot;
         returnSlot = targetReturnSlot;
         stageTimer = delay;
         comboStage = 1;
     }
 
-    /**
-     * 模拟玩家真正用当前主手武器（重锤）打出一次左键攻击
-     */
     private void performRealAttack(Minecraft client) {
         if (client.player == null || client.gameMode == null) return;
 
@@ -213,7 +219,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     private void resetCombo() {
         comboStage = 0;
         stageTimer = 0;
-        maceSlot = -1;
+        attackSlot = -1;
         returnSlot = -1;
     }
 
