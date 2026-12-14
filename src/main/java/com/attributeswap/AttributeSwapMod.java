@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ServerboundSwingPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
@@ -183,7 +184,10 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (hit != null && hit.getType() == HitResult.Type.ENTITY && hit instanceof EntityHitResult entityHit) {
             client.gameMode.attack(client.player, entityHit.getEntity());
         }
-        client.player.swing(InteractionHand.MAIN_HAND);
+        client.player.resetAttackStrengthTicker();
+        if (client.getConnection() != null) {
+            client.getConnection().send(new ServerboundSwingPacket(InteractionHand.MAIN_HAND));
+        }
     }
 
     private void resetCombo() {
