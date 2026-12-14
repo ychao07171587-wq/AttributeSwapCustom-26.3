@@ -19,6 +19,12 @@ public class AttributeSwapConfig {
 
     public static AttributeSwapConfig INSTANCE = new AttributeSwapConfig();
 
+    // 模拟真人手动切武器的延迟参数（单位：Tick，1 Tick = 50毫秒）
+    // 切到目标武器后，等待几个 Tick 再真正挥出左键攻击（推荐 1~2 Tick）
+    public int attackDelayTicks = 2;
+    // 攻击打出后，在目标武器上停留几个 Tick 再切到副切栏位（推荐 2~4 Tick，防止切太快丢失重锤判定）
+    public int postAttackHoldTicks = 3;
+
     // 预设 1
     public String name1 = "预设 1";
     public boolean enabled1 = true;
