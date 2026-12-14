@@ -9,9 +9,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.protocol.game.ServerboundSwingPacket;
 import net.minecraft.resources.Identifier;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.EntityHitResult;
@@ -101,7 +99,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                     stageTimer--;
                 }
                 if (stageTimer <= 0) {
-                    // 确保当前确实拿在目标栏位上
                     if (pendingPrimarySlot >= 0) {
                         SlotSwapper.swapWithHotbar(pendingPrimarySlot);
                     }
@@ -113,7 +110,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                         comboStage = 2;
                         stageTimer = holdTicks;
                     } else {
-                        // 如果没有设置不同的副切栏位，直接停留在当前武器上结束连招
                         resetCombo();
                     }
                 }
@@ -175,7 +171,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     /**
-     * 模拟玩家真正用当前主手武器挥出一次左键攻击（兼容重锤暴击与第三方鞘翅重锤模组）
+     * 模拟玩家真正用当前主手武器打出一次攻击（兼容重锤暴击与第三方鞘翅重锤模组）
      */
     private void performRealAttack(Minecraft client) {
         if (client.player == null || client.gameMode == null) return;
@@ -185,9 +181,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             client.gameMode.attack(client.player, entityHit.getEntity());
         }
         client.player.resetAttackStrengthTicker();
-        if (client.getConnection() != null) {
-            client.getConnection().send(new ServerboundSwingPacket(InteractionHand.MAIN_HAND));
-        }
     }
 
     private void resetCombo() {
