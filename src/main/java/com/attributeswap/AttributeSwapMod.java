@@ -28,6 +28,9 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static int pendingReturnSlot = -1;
     private static int returnDelayTicks = 0;
 
+    private static boolean wasAttackDown = false;
+    private static boolean swappedThisSwing = false;
+
     @Override
     public void onInitializeClient() {
         AttributeSwapConfig.load();
@@ -76,6 +79,22 @@ public class AttributeSwapMod implements ClientModInitializer {
                 onPresetToggled(client, cfg.name3, cfg.enabled3);
             }
 
+            // 监听左键按下瞬间（无论对着空气挥击 Spear Dashing 还是打实体都 0 延迟秒切）
+            if (client.player != null && client.screen == null) {
+                boolean attackDown = client.options.keyAttack.isDown();
+                if (attackDown && !wasAttackDown && !swappedThisSwing) {
+                    tryTriggerSwap(client.player);
+                }
+                if (!attackDown) {
+                    swappedThisSwing = false;
+                }
+                wasAttackDown = attackDown;
+            } else {
+                wasAttackDown = false;
+                swappedThisSwing = false;
+            }
+
+            // 1 tick 后瞬切回原槽位，绕过长矛冷却，实现连续 Spear Dashing
             if (returnDelayTicks > 0) {
                 returnDelayTicks--;
                 if (returnDelayTicks == 0 && pendingReturnSlot != -1) {
@@ -122,6 +141,14 @@ public class AttributeSwapMod implements ClientModInitializer {
             return InteractionResult.PASS;
         }
 
+        if (!swappedThisSwing) {
+            tryTriggerSwap(player);
+        }
+
+        return InteractionResult.PASS;
+    }
+
+    private void tryTriggerSwap(Player player) {
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
         Inventory inv = player.getInventory();
         int currentSlot = inv.getSelectedSlot(); // 0-8
@@ -139,9 +166,8 @@ public class AttributeSwapMod implements ClientModInitializer {
             SlotSwapper.swapWithHotbar(targetSlot);
             pendingReturnSlot = currentSlot;
             returnDelayTicks = 1;
+            swappedThisSwing = true;
         }
-
-        return InteractionResult.PASS;
     }
 
     public static void sendEnabledState() {
