@@ -10,28 +10,24 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class AttributeSwapServerMod implements ModInitializer {
-    private static final Map<UUID, Boolean> ENABLED_PLAYERS = new ConcurrentHashMap<>();
+    public static final Map<UUID, Boolean> ENABLED_PLAYERS = new ConcurrentHashMap<>();
 
     @Override
     public void onInitialize() {
         PayloadTypeRegistry.playC2S().register(
-                AttributeSwapEnabledPayload.ID,
+                AttributeSwapEnabledPayload.TYPE,
                 AttributeSwapEnabledPayload.CODEC
         );
 
         ServerPlayNetworking.registerGlobalReceiver(
-                AttributeSwapEnabledPayload.ID,
+                AttributeSwapEnabledPayload.TYPE,
                 (payload, context) -> context.server().execute(() ->
-                        ENABLED_PLAYERS.put(context.player().getUuid(), payload.enabled())
+                        ENABLED_PLAYERS.put(context.player().getUUID(), payload.enabled())
                 )
         );
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
-                ENABLED_PLAYERS.remove(handler.player.getUuid())
+                ENABLED_PLAYERS.remove(handler.player.getUUID())
         );
-    }
-
-    public static boolean isEnabledFor(UUID playerUuid) {
-        return ENABLED_PLAYERS.getOrDefault(playerUuid, false);
     }
 }
