@@ -1,5 +1,6 @@
-package com.attributeswap;
+、package com.attributeswap;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.terraformersmc.modmenu.api.ConfigScreenFactory;
 import com.terraformersmc.modmenu.api.ModMenuApi;
 import me.shedaniel.clothconfig2.api.ConfigBuilder;
@@ -14,52 +15,100 @@ public class ModMenuIntegration implements ModMenuApi {
             AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
             ConfigBuilder builder = ConfigBuilder.create()
                     .setParentScreen(parent)
-                    .setTitle(Component.literal("AttributeSwap 配置"));
+                    .setTitle(Component.literal("AttributeSwap 自定义配置"));
 
-            ConfigCategory general = builder.getOrCreateCategory(Component.literal("通用设置"));
-            ConfigEntryBuilder entryBuilder = builder.entryBuilder();
+            ConfigCategory general = builder.getOrCreateCategory(Component.literal("预设与热键设置"));
+            ConfigEntryBuilder eb = builder.entryBuilder();
 
-            general.addEntry(entryBuilder.startBooleanToggle(Component.literal("启用预设 1"), cfg.enabled1)
+            // ===== 预设 1 =====
+            general.addEntry(eb.startStrField(Component.literal("【预设 1】自定义名称"), cfg.name1)
+                    .setDefaultValue("预设 1")
+                    .setSaveConsumer(val -> cfg.name1 = val)
+                    .build());
+
+            general.addEntry(eb.startBooleanToggle(Component.literal("【预设 1】开启状态"), cfg.enabled1)
                     .setDefaultValue(true)
                     .setSaveConsumer(val -> cfg.enabled1 = val)
                     .build());
 
-            general.addEntry(entryBuilder.startIntSlider(Component.literal("预设 1 - 主手栏位 (1-9)"), cfg.primarySlot1, 1, 9)
+            general.addEntry(eb.startKeyCodeField(
+                            Component.literal("【预设 1】独立开关热键"),
+                            InputConstants.Type.KEYBOARD.getOrCreate(cfg.key1))
+                    .setDefaultValue(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_G))
+                    .setKeySaveConsumer(key -> {
+                        cfg.key1 = key.getValue();
+                        AttributeSwapMod.syncKeyMappingsFromConfig();
+                    })
+                    .build());
+
+            general.addEntry(eb.startIntSlider(Component.literal("【预设 1】主手栏位 (1-9)"), cfg.primarySlot1, 1, 9)
                     .setDefaultValue(1)
                     .setSaveConsumer(val -> cfg.primarySlot1 = val)
                     .build());
 
-            general.addEntry(entryBuilder.startIntSlider(Component.literal("预设 1 - 副切栏位 (1-9)"), cfg.secondarySlot1, 1, 9)
+            general.addEntry(eb.startIntSlider(Component.literal("【预设 1】副切栏位 (1-9)"), cfg.secondarySlot1, 1, 9)
                     .setDefaultValue(2)
                     .setSaveConsumer(val -> cfg.secondarySlot1 = val)
                     .build());
 
-            general.addEntry(entryBuilder.startBooleanToggle(Component.literal("启用预设 2"), cfg.enabled2)
+            // ===== 预设 2 =====
+            general.addEntry(eb.startStrField(Component.literal("【预设 2】自定义名称"), cfg.name2)
+                    .setDefaultValue("预设 2")
+                    .setSaveConsumer(val -> cfg.name2 = val)
+                    .build());
+
+            general.addEntry(eb.startBooleanToggle(Component.literal("【预设 2】开启状态"), cfg.enabled2)
                     .setDefaultValue(false)
                     .setSaveConsumer(val -> cfg.enabled2 = val)
                     .build());
 
-            general.addEntry(entryBuilder.startIntSlider(Component.literal("预设 2 - 主手栏位 (1-9)"), cfg.primarySlot2, 1, 9)
+            general.addEntry(eb.startKeyCodeField(
+                            Component.literal("【预设 2】独立开关热键"),
+                            InputConstants.Type.KEYBOARD.getOrCreate(cfg.key2))
+                    .setDefaultValue(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_H))
+                    .setKeySaveConsumer(key -> {
+                        cfg.key2 = key.getValue();
+                        AttributeSwapMod.syncKeyMappingsFromConfig();
+                    })
+                    .build());
+
+            general.addEntry(eb.startIntSlider(Component.literal("【预设 2】主手栏位 (1-9)"), cfg.primarySlot2, 1, 9)
                     .setDefaultValue(1)
                     .setSaveConsumer(val -> cfg.primarySlot2 = val)
                     .build());
 
-            general.addEntry(entryBuilder.startIntSlider(Component.literal("预设 2 - 副切栏位 (1-9)"), cfg.secondarySlot2, 1, 9)
+            general.addEntry(eb.startIntSlider(Component.literal("【预设 2】副切栏位 (1-9)"), cfg.secondarySlot2, 1, 9)
                     .setDefaultValue(3)
                     .setSaveConsumer(val -> cfg.secondarySlot2 = val)
                     .build());
 
-            general.addEntry(entryBuilder.startBooleanToggle(Component.literal("启用预设 3"), cfg.enabled3)
+            // ===== 预设 3 =====
+            general.addEntry(eb.startStrField(Component.literal("【预设 3】自定义名称"), cfg.name3)
+                    .setDefaultValue("预设 3")
+                    .setSaveConsumer(val -> cfg.name3 = val)
+                    .build());
+
+            general.addEntry(eb.startBooleanToggle(Component.literal("【预设 3】开启状态"), cfg.enabled3)
                     .setDefaultValue(false)
                     .setSaveConsumer(val -> cfg.enabled3 = val)
                     .build());
 
-            general.addEntry(entryBuilder.startIntSlider(Component.literal("预设 3 - 主手栏位 (1-9)"), cfg.primarySlot3, 1, 9)
+            general.addEntry(eb.startKeyCodeField(
+                            Component.literal("【预设 3】独立开关热键"),
+                            InputConstants.Type.KEYBOARD.getOrCreate(cfg.key3))
+                    .setDefaultValue(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_J))
+                    .setKeySaveConsumer(key -> {
+                        cfg.key3 = key.getValue();
+                        AttributeSwapMod.syncKeyMappingsFromConfig();
+                    })
+                    .build());
+
+            general.addEntry(eb.startIntSlider(Component.literal("【预设 3】主手栏位 (1-9)"), cfg.primarySlot3, 1, 9)
                     .setDefaultValue(1)
                     .setSaveConsumer(val -> cfg.primarySlot3 = val)
                     .build());
 
-            general.addEntry(entryBuilder.startIntSlider(Component.literal("预设 3 - 副切栏位 (1-9)"), cfg.secondarySlot3, 1, 9)
+            general.addEntry(eb.startIntSlider(Component.literal("【预设 3】副切栏位 (1-9)"), cfg.secondarySlot3, 1, 9)
                     .setDefaultValue(4)
                     .setSaveConsumer(val -> cfg.secondarySlot3 = val)
                     .build());
