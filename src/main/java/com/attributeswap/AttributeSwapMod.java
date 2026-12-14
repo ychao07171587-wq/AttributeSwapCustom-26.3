@@ -8,6 +8,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.player.Player;
@@ -21,7 +22,11 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static KeyMapping toggleKey2;
     private static KeyMapping toggleKey3;
 
-    // 连招状态机：0=空闲，1=已切到目标武器等待缓冲挥击，2=已挥击等待停留后切副栏位
+    // 连招状态机：
+    // 0 = 空闲
+    // 1 = 重锤模式：已切到重锤，等待缓冲后砸下
+    // 2 = 已完成攻击，等待停留缓冲后切到副栏位（如胸甲或风弹）
+    // 3 = 长矛模式：已触发长矛突进（Dash），等待突进命中瞬间切重锤砸击
     private static int comboStage = 0;
     private static int stageTimer = 0;
     private static int attackSlot = -1;
@@ -74,7 +79,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         });
 
-        // 2. 分阶段执行：切到目标武器 -> 真人缓冲延迟 -> 挥击 -> 停留缓冲 -> 切到副栏位
+        // 2. 分阶段执行连招
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (toggleKey1.consumeClick()) {
                 cfg.enabled1 = !cfg.enabled1;
@@ -95,6 +100,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
 
             if (comboStage == 1) {
+                // 模式 A（重锤模式）：缓冲延迟结束后，用重锤砸下去
                 if (stageTimer > 0) {
                     stageTimer--;
                 }
@@ -112,7 +118,23 @@ public class AttributeSwapMod implements ClientModInitializer {
                         resetCombo();
                     }
                 }
+            } else if (comboStage == 3) {
+                // 模式 B（长矛突进接重锤）：长矛突进飞出后，在接触敌人瞬间切到重锤并砸下！
+                if (stageTimer > 0) {
+                    stageTimer--;
+                }
+                if (stageTimer <= 0) {
+                    if (returnSlot >= 0) {
+                        SlotSwapper.swapWithHotbar(returnSlot);
+                        // 如果切过去的是重锤，自动在突进终点补一记重锤砸击
+                        if (client.player.getInventory().getItem(returnSlot).is(Items.MACE)) {
+                            performRealAttack(client);
+                        }
+                    }
+                    resetCombo();
+                }
             } else if (comboStage == 2) {
+                // 攻击后停留缓冲结束，切回原栏位（如第 3 格胸甲）
                 if (stageTimer > 0) {
                     stageTimer--;
                 }
@@ -154,9 +176,9 @@ public class AttributeSwapMod implements ClientModInitializer {
         ItemStack stackA = player.getInventory().getItem(slotA);
         ItemStack stackB = (slotB >= 0 && slotB < 9) ? player.getInventory().getItem(slotB) : ItemStack.EMPTY;
 
-        // 情况 1：你当前手里已经拿着重锤（Mace）
+        // 1. 如果当前手里已经拿着重锤（Mace）：
         if (currentItem.is(Items.MACE)) {
-            // 如果当前预设包含风弹（Wind Charge）或其他副切栏位，且你就是想从重锤切过去：
+            // 如果预设里有风弹（Wind Charge）或长矛（Spear），且你点左键想切回去继续连招：
             if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) {
                 SlotSwapper.swapWithHotbar(slotB);
                 return;
@@ -165,45 +187,84 @@ public class AttributeSwapMod implements ClientModInitializer {
                 SlotSwapper.swapWithHotbar(slotA);
                 return;
             }
-            // 否则（比如在鞘翅重锤模式下直接拿重锤砸人），直接放行 0 延迟左键砸人！
+            // 如果是长矛+重锤预设（Mode 1），砸完重锤再点左键，如果快捷栏有风弹则切风弹，否则切回长矛
+            if (isSpearItem(stackA) && currentSlot != slotA) {
+                // 优先找快捷栏里的风弹，方便你砸完直接风弹起飞；没有风弹则切回长矛
+                int windChargeSlot = findWindChargeSlot(player);
+                if (windChargeSlot >= 0) {
+                    SlotSwapper.swapWithHotbar(windChargeSlot);
+                } else {
+                    SlotSwapper.swapWithHotbar(slotA);
+                }
+                return;
+            }
+            // 如果是 Elytra Mace 模式直接拿重锤砸人，0延迟放行！
             return;
         }
 
-        // 情况 2：你手里拿着其他物品（比如胸甲、长矛、风弹），按预设执行自动切武器挥击
-        int targetAttackSlot = slotA;
+        // 2. 专门处理【长矛（Spear）模式】（如 Mode 1：Spear + Mace）
+        if (isSpearItem(stackA) || isSpearItem(stackB)) {
+            int spearSlot = isSpearItem(stackA) ? slotA : slotB;
+            int followUpSlot = (spearSlot == slotA) ? slotB : slotA;
+
+            // 立刻切到长矛，并且【绝对不吞掉左键点击】！
+            // 让原版在这一 Tick 直接用长矛触发完整的 Lunge / Dash 突进！
+            SlotSwapper.swapWithHotbar(spearSlot);
+
+            if (followUpSlot >= 0 && followUpSlot < 9 && followUpSlot != spearSlot) {
+                attackSlot = spearSlot;
+                returnSlot = followUpSlot;
+                // 等长矛突进飞出 2 Tick 后，自动切到重锤砸下去
+                stageTimer = Math.max(1, cfg.attackDelayTicks);
+                comboStage = 3;
+            }
+            return;
+        }
+
+        // 3. 专门处理【Elytra Mace 模式】（如 Mode 2：3号胸甲 + 8号重锤，已验证完美生效）
+        int targetMaceSlot = slotA;
         int targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
 
-        // 如果预设的两格里有一格是重锤，且当前不是长矛突进预设（即不包含风弹）：
-        // 优先切到重锤砸下去，砸完切回另一格（比如第3格胸甲）
-        if (!stackA.is(Items.WIND_CHARGE) && !stackB.is(Items.WIND_CHARGE)) {
-            if (stackB.is(Items.MACE)) {
-                targetAttackSlot = slotB;
-                targetReturnSlot = slotA;
-            } else if (stackA.is(Items.MACE)) {
-                targetAttackSlot = slotA;
-                targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
-            }
-        } else {
-            // 如果是长矛/重锤 + 风弹预设：按主手栏位攻击 -> 停留缓冲 -> 切到副切栏位（风弹）
-            targetAttackSlot = slotA;
+        if (stackB.is(Items.MACE)) {
+            targetMaceSlot = slotB;
+            targetReturnSlot = slotA;
+        } else if (stackA.is(Items.MACE)) {
+            targetMaceSlot = slotA;
             targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
         }
 
-        // 如果切过去的武器本身就是长矛（Spear），保留原版左键以触发 Lunge 突进；
-        // 如果是重锤（Mace），吞掉原始点击，等缓冲 1~2 Tick 拿稳后再砸下去
-        if (!player.getInventory().getItem(targetAttackSlot).is(Items.WIND_CHARGE)) {
-            while (client.options.keyAttack.consumeClick()) {
-                // 清空原始点击
-            }
+        while (client.options.keyAttack.consumeClick()) {
+            // 仅在重锤模式前清空胸甲/杂物的空挥
         }
 
-        SlotSwapper.swapWithHotbar(targetAttackSlot);
+        SlotSwapper.swapWithHotbar(targetMaceSlot);
 
         int delay = Math.max(1, cfg.attackDelayTicks);
-        attackSlot = targetAttackSlot;
+        attackSlot = targetMaceSlot;
         returnSlot = targetReturnSlot;
         stageTimer = delay;
         comboStage = 1;
+    }
+
+    /**
+     * 判断物品是否为长矛（兼容原版 26.3 新武器 Spear 或模组添加的长矛）
+     */
+    private boolean isSpearItem(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+        return id != null && id.getPath().contains("spear");
+    }
+
+    /**
+     * 在快捷栏（0-8）中寻找风弹（Wind Charge）
+     */
+    private int findWindChargeSlot(Player player) {
+        for (int i = 0; i < 9; i++) {
+            if (player.getInventory().getItem(i).is(Items.WIND_CHARGE)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private void performRealAttack(Minecraft client) {
