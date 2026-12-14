@@ -94,7 +94,7 @@ public class AttributeSwapMod implements ClientModInitializer {
 
         if (targetSlot >= 0 && targetSlot < 9 && targetSlot != currentSlot) {
             SlotSwapper.swapWithHotbar(targetSlot);
-            pendingReturnSlot = targetSlot;
+            pendingReturnSlot = currentSlot;
             returnDelayTicks = 1;
         }
 
