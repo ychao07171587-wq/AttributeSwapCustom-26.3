@@ -80,7 +80,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
 
             // 监听左键按下瞬间（无论对着空气挥击 Spear Dashing 还是打实体都 0 延迟秒切）
-            if (client.player != null && client.screen == null) {
+            if (client.player != null) {
                 boolean attackDown = client.options.keyAttack.isDown();
                 if (attackDown && !wasAttackDown && !swappedThisSwing) {
                     tryTriggerSwap(client.player);
