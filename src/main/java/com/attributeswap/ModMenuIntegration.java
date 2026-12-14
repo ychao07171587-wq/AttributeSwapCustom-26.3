@@ -1,4 +1,4 @@
-、package com.attributeswap;
+package com.attributeswap;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.terraformersmc.modmenu.api.ConfigScreenFactory;
