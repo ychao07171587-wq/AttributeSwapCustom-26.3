@@ -6,30 +6,22 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
-import net.minecraft.world.InteractionHand;
-import net.minecraft.world.InteractionResult;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.level.Level;
-import net.minecraft.world.phys.EntityHitResult;
-import org.jetbrains.annotations.Nullable;
 
 public class AttributeSwapMod implements ClientModInitializer {
     private static KeyMapping toggleKey1;
     private static KeyMapping toggleKey2;
     private static KeyMapping toggleKey3;
 
-    private static int pendingReturnSlot = -1;
-    private static int returnDelayTicks = 0;
+    private static int pendingSecondarySlot = -1;
+    private static int swapDelayTicks = 0;
 
     private static boolean wasAttackDown = false;
-    private static boolean swappedThisSwing = false;
+    private static boolean triggeredThisSwing = false;
 
     @Override
     public void onInitializeClient() {
@@ -62,26 +54,28 @@ public class AttributeSwapMod implements ClientModInitializer {
         ));
 
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> sendEnabledState());
-        AttackEntityCallback.EVENT.register(this::onAttackEntity);
 
-// 1. 在 Tick 开始时（原版处理攻击按键之前）检测左键并瞬间切槽，确保属性零延迟生效
+        // 1. 在原版处理左键攻击【之前】：
+        // 不管你当前手里拿的是哪一格，先瞬间切到【主手栏位】(例如 Slot 4 的 Spear)，
+        // 让紧接着的原版左键攻击直接用 Spear 挥出去触发 Lunge 突进！
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
-           if (client.player != null && client.mouseHandler.isMouseGrabbed()) {
+            if (client.player != null && client.mouseHandler.isMouseGrabbed()) {
                 boolean attackDown = client.options.keyAttack.isDown();
-                if (attackDown && !wasAttackDown && !swappedThisSwing) {
-                    tryTriggerSwap(client.player);
+                if (attackDown && !wasAttackDown && !triggeredThisSwing) {
+                    tryStartCombo(client.player);
                 }
                 if (!attackDown) {
-                    swappedThisSwing = false;
+                    triggeredThisSwing = false;
                 }
                 wasAttackDown = attackDown;
             } else {
                 wasAttackDown = false;
-                swappedThisSwing = false;
+                triggeredThisSwing = false;
             }
         });
 
-        // 2. 在 Tick 结束时处理快捷键开关与 1 Tick 后的自动切回
+        // 2. 在 1 Tick 后（Spear 已经挥完并触发 Lunge 冲锋后）：
+        // 自动切到【副切栏位】(例如 Slot 9 的 Wind Charge) 并停留在上面！
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (toggleKey1.consumeClick()) {
                 cfg.enabled1 = !cfg.enabled1;
@@ -96,11 +90,11 @@ public class AttributeSwapMod implements ClientModInitializer {
                 onPresetToggled(client, cfg.name3, cfg.enabled3);
             }
 
-            if (returnDelayTicks > 0) {
-                returnDelayTicks--;
-                if (returnDelayTicks == 0 && pendingReturnSlot != -1) {
-                    SlotSwapper.swapWithHotbar(pendingReturnSlot);
-                    pendingReturnSlot = -1;
+            if (swapDelayTicks > 0) {
+                swapDelayTicks--;
+                if (swapDelayTicks == 0 && pendingSecondarySlot != -1) {
+                    SlotSwapper.swapWithHotbar(pendingSecondarySlot);
+                    pendingSecondarySlot = -1;
                 }
             }
         });
@@ -131,48 +125,36 @@ public class AttributeSwapMod implements ClientModInitializer {
         KeyMapping.resetMapping();
     }
 
-    private InteractionResult onAttackEntity(
-            Player player,
-            Level level,
-            InteractionHand hand,
-            Entity target,
-            @Nullable EntityHitResult hitResult
-    ) {
-        if (!level.isClientSide() || hand != InteractionHand.MAIN_HAND) {
-            return InteractionResult.PASS;
-        }
-
-        if (!swappedThisSwing) {
-            tryTriggerSwap(player);
-        }
-
-        return InteractionResult.PASS;
-    }
-
-    private void tryTriggerSwap(Player player) {
-        // 防止在尚未切回原槽位时重复触发，避免覆盖 pendingReturnSlot 导致卡槽
-        if (returnDelayTicks > 0 || pendingReturnSlot != -1) {
+    private void tryStartCombo(Player player) {
+        if (swapDelayTicks > 0 || pendingSecondarySlot != -1) {
             return;
         }
 
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
-        Inventory inv = player.getInventory();
-        int currentSlot = inv.getSelectedSlot(); // 0-8
+        int primarySlot = -1;
+        int secondarySlot = -1;
 
-        int targetSlot = -1;
-        if (cfg.enabled1 && currentSlot == cfg.primarySlot1 - 1) {
-            targetSlot = cfg.secondarySlot1 - 1;
-        } else if (cfg.enabled2 && currentSlot == cfg.primarySlot2 - 1) {
-            targetSlot = cfg.secondarySlot2 - 1;
-        } else if (cfg.enabled3 && currentSlot == cfg.primarySlot3 - 1) {
-            targetSlot = cfg.secondarySlot3 - 1;
+        // 按优先级读取当前开启的预设（不限制你当前手里拿的是哪一格，任何格子按左键都能触发！）
+        if (cfg.enabled1) {
+            primarySlot = cfg.primarySlot1 - 1;
+            secondarySlot = cfg.secondarySlot1 - 1;
+        } else if (cfg.enabled2) {
+            primarySlot = cfg.primarySlot2 - 1;
+            secondarySlot = cfg.secondarySlot2 - 1;
+        } else if (cfg.enabled3) {
+            primarySlot = cfg.primarySlot3 - 1;
+            secondarySlot = cfg.secondarySlot3 - 1;
         }
 
-        if (targetSlot >= 0 && targetSlot < 9 && targetSlot != currentSlot) {
-            SlotSwapper.swapWithHotbar(targetSlot);
-            pendingReturnSlot = currentSlot;
-            returnDelayTicks = 1;
-            swappedThisSwing = true;
+        if (primarySlot >= 0 && primarySlot < 9 && secondarySlot >= 0 && secondarySlot < 9) {
+            // 第 1 步（0 Tick）：立刻切到主手栏位（4号 Spear），紧接着原版攻击就会挥出长矛触发突进
+            if (player.getInventory().getSelectedSlot() != primarySlot) {
+                SlotSwapper.swapWithHotbar(primarySlot);
+            }
+            // 第 2 步（1 Tick 后）：切到副切栏位（9号 Wind Charge）并停留在 Slot 9
+            pendingSecondarySlot = secondarySlot;
+            swapDelayTicks = 1;
+            triggeredThisSwing = true;
         }
     }
 
