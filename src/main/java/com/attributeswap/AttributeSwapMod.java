@@ -64,9 +64,9 @@ public class AttributeSwapMod implements ClientModInitializer {
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> sendEnabledState());
         AttackEntityCallback.EVENT.register(this::onAttackEntity);
 
-        // 1. 在 Tick 开始时（原版处理攻击按键之前）检测左键并瞬间切槽，确保属性零延迟生效
+// 1. 在 Tick 开始时（原版处理攻击按键之前）检测左键并瞬间切槽，确保属性零延迟生效
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
-            if (client.player != null && client.screen == null) {
+            if (client.player != null && client.getScreen() == null) {
                 boolean attackDown = client.options.keyAttack.isDown();
                 if (attackDown && !wasAttackDown && !swappedThisSwing) {
                     tryTriggerSwap(client.player);
