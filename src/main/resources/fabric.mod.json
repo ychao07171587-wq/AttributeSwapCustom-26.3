@@ -1,0 +1,33 @@
+{
+	"schemaVersion": 1,
+	"id": "attributeswap",
+	"version": "1.0.0",
+	"name": "AttributeSwap",
+	"description": "Swaps hotbar slots on attack with 3 configurable presets and hotkeys.",
+	"authors": [
+		"Custom"
+	],
+	"license": "MIT",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"com.attributeswap.AttributeSwapServerMod"
+		],
+		"client": [
+			"com.attributeswap.AttributeSwapMod"
+		],
+		"modmenu": [
+			"com.attributeswap.ModMenuIntegration"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.16.0",
+		"minecraft": "~26.3",
+		"java": ">=21",
+		"fabric-api": "*"
+	},
+	"suggests": {
+		"modmenu": "*",
+		"cloth-config": "*"
+	}
+}
