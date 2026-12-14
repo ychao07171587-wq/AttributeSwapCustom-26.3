@@ -14,7 +14,7 @@ public class AttributeSwapServerMod implements ModInitializer {
 
     @Override
     public void onInitialize() {
-        PayloadTypeRegistry.playC2S().register(
+        PayloadTypeRegistry.serverboundPlay().register(
                 AttributeSwapEnabledPayload.TYPE,
                 AttributeSwapEnabledPayload.CODEC
         );
