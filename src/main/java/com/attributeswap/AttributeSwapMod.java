@@ -32,7 +32,7 @@ public class AttributeSwapMod implements ClientModInitializer {
                 Identifier.fromNamespaceAndPath("attributeswap", "main")
         );
 
-        toggleKey = KeyMappingHelper.registerKeyBinding(new KeyMapping(
+        toggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.attributeswap.toggle",
                 InputConstants.Type.KEYBOARD,
                 InputConstants.KEY_G,
