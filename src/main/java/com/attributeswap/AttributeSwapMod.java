@@ -10,19 +10,24 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 
 public class AttributeSwapMod implements ClientModInitializer {
     private static KeyMapping toggleKey1;
     private static KeyMapping toggleKey2;
     private static KeyMapping toggleKey3;
 
+    // 连招状态机：0=空闲，1=已切到主武器等待缓冲挥击，2=已挥击等待停留后切副栏位
+    private static int comboStage = 0;
+    private static int stageTimer = 0;
+    private static int pendingPrimarySlot = -1;
     private static int pendingSecondarySlot = -1;
-    private static int swapDelayTicks = 0;
 
     private static boolean wasAttackDown = false;
-    private static boolean triggeredThisSwing = false;
 
     @Override
     public void onInitializeClient() {
@@ -60,20 +65,16 @@ public class AttributeSwapMod implements ClientModInitializer {
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
             if (client.player != null && client.mouseHandler.isMouseGrabbed()) {
                 boolean attackDown = client.options.keyAttack.isDown();
-                if (attackDown && !wasAttackDown && !triggeredThisSwing) {
-                    tryStartCombo(client.player);
-                }
-                if (!attackDown) {
-                    triggeredThisSwing = false;
+                if (attackDown && !wasAttackDown && comboStage == 0) {
+                    tryStartCombo(client);
                 }
                 wasAttackDown = attackDown;
             } else {
                 wasAttackDown = false;
-                triggeredThisSwing = false;
             }
         });
 
-        // 2. 在 1 Tick 后自动切到【副切栏位】
+        // 2. 分阶段执行“真人手速延迟切刀 -> 挥锤攻击 -> 停留缓冲 -> 切副栏位”
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (toggleKey1.consumeClick()) {
                 cfg.enabled1 = !cfg.enabled1;
@@ -88,14 +89,108 @@ public class AttributeSwapMod implements ClientModInitializer {
                 onPresetToggled(client, cfg.name3, cfg.enabled3);
             }
 
-            if (swapDelayTicks > 0) {
-                swapDelayTicks--;
-                if (swapDelayTicks == 0 && pendingSecondarySlot != -1) {
-                    SlotSwapper.swapWithHotbar(pendingSecondarySlot);
-                    pendingSecondarySlot = -1;
+            if (client.player == null) {
+                resetCombo();
+                return;
+            }
+
+            if (comboStage == 1) {
+                // 阶段 1：等待缓冲时间结束，用目标武器（如 Mace）真正挥出左键攻击
+                if (stageTimer > 0) {
+                    stageTimer--;
+                }
+                if (stageTimer <= 0) {
+                    // 确保当前确实拿在目标栏位上
+                    if (pendingPrimarySlot >= 0) {
+                        SlotSwapper.swapWithHotbar(pendingPrimarySlot);
+                    }
+                    performRealAttack(client);
+
+                    // 进入阶段 2：攻击后在重锤上停留几个 Tick，让重锤暴击和鞘翅重锤模组完整生效
+                    int holdTicks = Math.max(1, cfg.postAttackHoldTicks);
+                    if (pendingSecondarySlot >= 0 && pendingSecondarySlot != pendingPrimarySlot) {
+                        comboStage = 2;
+                        stageTimer = holdTicks;
+                    } else {
+                        // 如果没有设置不同的副切栏位，直接停留在当前武器上结束连招
+                        resetCombo();
+                    }
+                }
+            } else if (comboStage == 2) {
+                // 阶段 2：停留时间结束，平滑切到副切栏位
+                if (stageTimer > 0) {
+                    stageTimer--;
+                }
+                if (stageTimer <= 0) {
+                    if (pendingSecondarySlot >= 0) {
+                        SlotSwapper.swapWithHotbar(pendingSecondarySlot);
+                    }
+                    resetCombo();
                 }
             }
         });
+    }
+
+    private void tryStartCombo(Minecraft client) {
+        Player player = client.player;
+        if (player == null) return;
+
+        // 1. 如果当前手里已经拿着重锤（Mace），直接放行，0延迟正常左键砸人！
+        if (player.getMainHandItem().is(Items.MACE)) {
+            return;
+        }
+
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+        int primarySlot = -1;
+        int secondarySlot = -1;
+
+        if (cfg.enabled1) {
+            primarySlot = cfg.primarySlot1 - 1;
+            secondarySlot = cfg.secondarySlot1 - 1;
+        } else if (cfg.enabled2) {
+            primarySlot = cfg.primarySlot2 - 1;
+            secondarySlot = cfg.secondarySlot2 - 1;
+        } else if (cfg.enabled3) {
+            primarySlot = cfg.primarySlot3 - 1;
+            secondarySlot = cfg.secondarySlot3 - 1;
+        }
+
+        if (primarySlot >= 0 && primarySlot < 9) {
+            // 吞掉原本在非重锤物品上的这一次左键按下，防止用错误物品提前空挥
+            while (client.options.keyAttack.consumeClick()) {
+                // 清空本次原始点击队列
+            }
+
+            // 第 0 步：先切到目标武器栏位（例如重锤所在格）
+            SlotSwapper.swapWithHotbar(primarySlot);
+
+            // 设置缓冲延迟（默认 2 Tick），模拟人类按数字键后点左键的自然间隔
+            int delay = Math.max(1, cfg.attackDelayTicks);
+            pendingPrimarySlot = primarySlot;
+            pendingSecondarySlot = (secondarySlot >= 0 && secondarySlot < 9) ? secondarySlot : -1;
+            stageTimer = delay;
+            comboStage = 1;
+        }
+    }
+
+    /**
+     * 模拟玩家真正用当前主手武器挥出一次左键攻击（兼容重锤暴击与第三方鞘翅重锤模组）
+     */
+    private void performRealAttack(Minecraft client) {
+        if (client.player == null || client.gameMode == null) return;
+
+        HitResult hit = client.hitResult;
+        if (hit != null && hit.getType() == HitResult.Type.ENTITY && hit instanceof EntityHitResult entityHit) {
+            client.gameMode.attack(client.player, entityHit.getEntity());
+        }
+        client.player.swing(InteractionHand.MAIN_HAND);
+    }
+
+    private void resetCombo() {
+        comboStage = 0;
+        stageTimer = 0;
+        pendingPrimarySlot = -1;
+        pendingSecondarySlot = -1;
     }
 
     private void onPresetToggled(Minecraft client, String presetName, boolean enabled) {
@@ -121,41 +216,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             toggleKey3.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key3));
         }
         KeyMapping.resetMapping();
-    }
-
-    private void tryStartCombo(Player player) {
-        if (swapDelayTicks > 0 || pendingSecondarySlot != -1) {
-            return;
-        }
-
-        // 新增判断：如果当前主手拿的是重锤（Mace），直接放行，让玩家正常左键砸人！
-        if (player.getMainHandItem().is(Items.MACE)) {
-            return;
-        }
-
-        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
-        int primarySlot = -1;
-        int secondarySlot = -1;
-
-        if (cfg.enabled1) {
-            primarySlot = cfg.primarySlot1 - 1;
-            secondarySlot = cfg.secondarySlot1 - 1;
-        } else if (cfg.enabled2) {
-            primarySlot = cfg.primarySlot2 - 1;
-            secondarySlot = cfg.secondarySlot2 - 1;
-        } else if (cfg.enabled3) {
-            primarySlot = cfg.primarySlot3 - 1;
-            secondarySlot = cfg.secondarySlot3 - 1;
-        }
-
-        if (primarySlot >= 0 && primarySlot < 9 && secondarySlot >= 0 && secondarySlot < 9) {
-            if (player.getInventory().getSelectedSlot() != primarySlot) {
-                SlotSwapper.swapWithHotbar(primarySlot);
-            }
-            pendingSecondarySlot = secondarySlot;
-            swapDelayTicks = 1;
-            triggeredThisSwing = true;
-        }
     }
 
     public static void sendEnabledState() {
