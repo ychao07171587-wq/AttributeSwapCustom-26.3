@@ -42,10 +42,6 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static boolean pendingWindChargeUse = false;
     private static final int DOUBLE_CLICK_WINDOW_TICKS = 12;
 
-    // 瞬爆 + 拟人化收尾缓冲状态机：
-    // 0 = 空闲
-    // 1 = 矿车已瞬爆放出，当前手上拿着矿车自然停留 2 Tick 再切回原武器
-    // 2 = 手动V键点火
     private static int tntCartStage = 0;
     private static int tntStageTimer = 0;
     private static int tntOriginalSlot = -1;
@@ -159,7 +155,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             if (comboStage == 1) {
                 if (stageTimer > 0) stageTimer--;
                 if (stageTimer <= 0) {
-                    if (attackSlot >= 0) SlotSwapper.swapWithHotbar(attackSlot);
+                    if (attackSlot >= 0) syncSlotToServer(client, attackSlot);
                     performRealAttack(client);
                     int holdTicks = Math.max(1, cfg.postAttackHoldTicks);
                     if (returnSlot >= 0 && returnSlot != attackSlot) {
@@ -173,7 +169,7 @@ public class AttributeSwapMod implements ClientModInitializer {
                 if (stageTimer > 0) stageTimer--;
                 if (stageTimer <= 0) {
                     if (returnSlot >= 0) {
-                        SlotSwapper.swapWithHotbar(returnSlot);
+                        syncSlotToServer(client, returnSlot);
                         if (client.player.getInventory().getItem(returnSlot).is(Items.MACE)) {
                             performRealAttack(client);
                         }
@@ -183,7 +179,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             } else if (comboStage == 2) {
                 if (stageTimer > 0) stageTimer--;
                 if (stageTimer <= 0) {
-                    if (returnSlot >= 0) SlotSwapper.swapWithHotbar(returnSlot);
+                    if (returnSlot >= 0) syncSlotToServer(client, returnSlot);
                     resetCombo();
                 }
             }
@@ -212,7 +208,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             wasHoldingBowUse = true;
             bowHoldTicks++;
         } else {
-            // 只要蓄力 >= 3 Tick 松开右键，立刻在箭高速飞行时同帧放轨放车，保证 100% 动能瞬爆！
             if (wasHoldingBowUse && bowHoldTicks >= 3 && tntCartStage == 0) {
                 if (client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
                     executeInstaCart(client, blockHit, true);
@@ -233,11 +228,9 @@ public class AttributeSwapMod implements ClientModInitializer {
 
         tntOriginalSlot = player.getInventory().getSelectedSlot();
 
-        // 1. 0延迟切铁轨并放置（趁火焰箭还在高速飞行，绝不让箭先落地减速）
         syncSlotToServer(client, railSlot);
         client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
 
-        // 2. 0延迟切矿车并放在铁轨正中心，高速火焰箭迎面撞击直接瞬爆！
         BlockPos railPos = blockHit.getBlockPos().relative(blockHit.getDirection());
         BlockHitResult railCenterHit = new BlockHitResult(
                 Vec3.atCenterOf(railPos),
@@ -249,7 +242,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, railCenterHit);
 
         if (fromBow) {
-            // 保留手部拿到矿车的自然视觉停留（2 Tick = 100ms 后再平滑切回弓），录屏看得出切栏位动作
             tntCartStage = 1;
             tntStageTimer = 2;
         } else {
@@ -272,7 +264,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
 
         if (tntCartStage == 1) {
-            // 自然切回原本拿的弓/武器，无任何字幕提示
             syncSlotToServer(client, tntOriginalSlot);
             resetTntCartState();
         } else if (tntCartStage == 2) {
@@ -328,7 +319,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             pearlDoubleClickTimer = 0;
             int windChargeSlot = findWindChargeSlot(player);
             if (windChargeSlot >= 0) {
-                SlotSwapper.swapWithHotbar(windChargeSlot);
+                syncSlotToServer(client, windChargeSlot);
                 pendingWindChargeUse = true;
             }
         } else if (holdingPearl) {
@@ -352,20 +343,24 @@ public class AttributeSwapMod implements ClientModInitializer {
         ItemStack stackB = (slotB >= 0 && slotB < 9) ? player.getInventory().getItem(slotB) : ItemStack.EMPTY;
 
         if (currentItem.is(Items.MACE)) {
-            if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) { SlotSwapper.swapWithHotbar(slotB); return; }
-            if (stackA.is(Items.WIND_CHARGE) && currentSlot != slotA) { SlotSwapper.swapWithHotbar(slotA); return; }
+            if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) { syncSlotToServer(client, slotB); return; }
+            if (stackA.is(Items.WIND_CHARGE) && currentSlot != slotA) { syncSlotToServer(client, slotA); return; }
             if (isSpearItem(stackA) && currentSlot != slotA) {
-                int windChargeSlot = findWindChargeSlot(player);
-                SlotSwapper.swapWithHotbar(windChargeSlot >= 0 ? windChargeSlot : slotA);
+                // 在地面时切风爆弹准备起跳；已经被 Wind Burst 弹飞在半空时直接切长矛出 Spear Dash，不吞第一下！
+                if (player.onGround()) {
+                    int windChargeSlot = findWindChargeSlot(player);
+                    syncSlotToServer(client, windChargeSlot >= 0 ? windChargeSlot : slotA);
+                    return;
+                }
+            } else {
                 return;
             }
-            return;
         }
 
         if (isSpearItem(stackA) || isSpearItem(stackB)) {
             int spearSlot = isSpearItem(stackA) ? slotA : slotB;
             int followUpSlot = (spearSlot == slotA) ? slotB : slotA;
-            SlotSwapper.swapWithHotbar(spearSlot);
+            syncSlotToServer(client, spearSlot);
             if (followUpSlot >= 0 && followUpSlot < 9 && followUpSlot != spearSlot) {
                 attackSlot = spearSlot;
                 returnSlot = followUpSlot;
@@ -381,7 +376,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         else if (stackA.is(Items.MACE)) { targetMaceSlot = slotA; targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot; }
 
         while (client.options.keyAttack.consumeClick()) {}
-        SlotSwapper.swapWithHotbar(targetMaceSlot);
+        syncSlotToServer(client, targetMaceSlot);
         attackSlot = targetMaceSlot;
         returnSlot = targetReturnSlot;
         stageTimer = Math.max(1, cfg.attackDelayTicks);
