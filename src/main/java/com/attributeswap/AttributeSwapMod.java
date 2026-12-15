@@ -26,9 +26,8 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static KeyMapping toggleKey1;
     private static KeyMapping toggleKey2;
     private static KeyMapping toggleKey3;
+    private static KeyMapping toggleKey4;
     private static KeyMapping autoTntCartKey;
-    private static KeyMapping bowAutoTntToggleKey;
-    private static boolean bowAutoTntEnabled = false;
 
     private static int comboStage = 0;
     private static int stageTimer = 0;
@@ -64,14 +63,17 @@ public class AttributeSwapMod implements ClientModInitializer {
         toggleKey3 = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.attributeswap.toggle3", InputConstants.Type.KEYBOARD, cfg.key3, category
         ));
+        toggleKey4 = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.attributeswap.toggle4", InputConstants.Type.KEYBOARD, cfg.key4, category
+        ));
         autoTntCartKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.attributeswap.autotntcart", InputConstants.Type.KEYBOARD, InputConstants.KEY_V, category
         ));
-        bowAutoTntToggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.attributeswap.bowtnttoggle", InputConstants.Type.KEYBOARD, InputConstants.KEY_NUMPAD4, category
-        ));
 
-        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> sendEnabledState());
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+            syncKeyMappingsFromConfig();
+            sendEnabledState();
+        });
 
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
             if (client.player != null && client.mouseHandler.isMouseGrabbed()) {
@@ -97,28 +99,23 @@ public class AttributeSwapMod implements ClientModInitializer {
                 boolean nextState = !cfg.enabled1;
                 cfg.enabled1 = nextState;
                 if (nextState) { cfg.enabled2 = false; cfg.enabled3 = false; }
-                onPresetToggled(client, cfg.name1, cfg.enabled1);
+                onPresetToggled(client, cfg.name1, cfg.enabled1, true);
             }
             while (toggleKey2.consumeClick()) {
                 boolean nextState = !cfg.enabled2;
                 cfg.enabled2 = nextState;
                 if (nextState) { cfg.enabled1 = false; cfg.enabled3 = false; }
-                onPresetToggled(client, cfg.name2, cfg.enabled2);
+                onPresetToggled(client, cfg.name2, cfg.enabled2, true);
             }
             while (toggleKey3.consumeClick()) {
                 boolean nextState = !cfg.enabled3;
                 cfg.enabled3 = nextState;
                 if (nextState) { cfg.enabled1 = false; cfg.enabled2 = false; }
-                onPresetToggled(client, cfg.name3, cfg.enabled3);
+                onPresetToggled(client, cfg.name3, cfg.enabled3, true);
             }
-
-            while (bowAutoTntToggleKey.consumeClick()) {
-                bowAutoTntEnabled = !bowAutoTntEnabled;
-                if (client.player != null) {
-                    client.player.sendOverlayMessage(
-                            Component.literal("§6[Mode 4 · 火焰弓瞬爆矿车] §f" + (bowAutoTntEnabled ? "§a已开启" : "§c已关闭"))
-                    );
-                }
+            while (toggleKey4.consumeClick()) {
+                cfg.enabled4 = !cfg.enabled4;
+                onPresetToggled(client, cfg.name4, cfg.enabled4, false);
             }
 
             while (autoTntCartKey.consumeClick()) {
@@ -195,7 +192,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     private void checkBowReleaseTrigger(Minecraft client) {
         LocalPlayer player = client.player;
         if (player == null) return;
-        if (!bowAutoTntEnabled || !client.mouseHandler.isMouseGrabbed()) {
+        if (!AttributeSwapConfig.INSTANCE.enabled4 || !client.mouseHandler.isMouseGrabbed()) {
             wasHoldingBowUse = false;
             bowHoldTicks = 0;
             return;
@@ -229,11 +226,9 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
         tntOriginalSlot = player.getInventory().getSelectedSlot();
 
-        // 1. 强制同步服务器切到铁轨并放置
         syncSlotToServer(client, railSlot);
         client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
 
-        // 2. 强制同步服务器切到 TNT 矿车并放到刚放出的铁轨位置上
         BlockHitResult railHit = new BlockHitResult(
                 blockHit.getLocation().add(0, 0.125, 0),
                 Direction.UP,
@@ -274,6 +269,10 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private int findRailSlot(Player player) {
+        int configured = AttributeSwapConfig.INSTANCE.railSlot4;
+        if (configured >= 1 && configured <= 9) {
+            return configured - 1;
+        }
         for (int i = 0; i < 9; i++) {
             ItemStack stack = player.getInventory().getItem(i);
             if (stack.is(Items.RAIL) || stack.is(Items.POWERED_RAIL)
@@ -283,6 +282,10 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private int findTntMinecartSlot(Player player) {
+        int configured = AttributeSwapConfig.INSTANCE.tntCartSlot4;
+        if (configured >= 1 && configured <= 9) {
+            return configured - 1;
+        }
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getItem(i).is(Items.TNT_MINECART)) return i;
         }
@@ -391,14 +394,17 @@ public class AttributeSwapMod implements ClientModInitializer {
         comboStage = 0; stageTimer = 0; attackSlot = -1; returnSlot = -1;
     }
 
-    private void onPresetToggled(Minecraft client, String presetName, boolean enabled) {
-        resetCombo();
+    private void onPresetToggled(Minecraft client, String presetName, boolean enabled, boolean exclusiveGroup) {
+        if (exclusiveGroup) {
+            resetCombo();
+        }
         AttributeSwapConfig.save();
         sendEnabledState();
         if (client.player != null) {
             String displayName = (presetName == null || presetName.isBlank()) ? "未命名预设" : presetName;
+            String suffix = exclusiveGroup ? "（已自动关闭其他模式）" : "";
             client.player.sendOverlayMessage(
-                    Component.literal("§6[" + displayName + "] §f" + (enabled ? "§a已开启（已自动关闭其他模式）" : "§c已关闭"))
+                    Component.literal("§6[" + displayName + "] §f" + (enabled ? "§a已开启" + suffix : "§c已关闭"))
             );
         }
     }
@@ -408,12 +414,13 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (toggleKey1 != null) toggleKey1.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key1));
         if (toggleKey2 != null) toggleKey2.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key2));
         if (toggleKey3 != null) toggleKey3.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key3));
+        if (toggleKey4 != null) toggleKey4.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key4));
         KeyMapping.resetMapping();
     }
 
     public static void sendEnabledState() {
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
-        boolean anyEnabled = cfg.enabled1 || cfg.enabled2 || cfg.enabled3;
+        boolean anyEnabled = cfg.enabled1 || cfg.enabled2 || cfg.enabled3 || cfg.enabled4;
         if (ClientPlayNetworking.canSend(AttributeSwapEnabledPayload.TYPE)) {
             ClientPlayNetworking.send(new AttributeSwapEnabledPayload(anyEnabled));
         }
