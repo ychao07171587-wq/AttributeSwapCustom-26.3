@@ -8,6 +8,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -27,6 +28,7 @@ import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
+import java.lang.reflect.Method;
 import java.util.function.Predicate;
 
 public class AttributeSwapMod implements ClientModInitializer {
@@ -56,6 +58,8 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     private static boolean wasFallFlying = false;
     private static boolean pendingChestplateRestoreOnLand = false;
+
+    private static Method cachedContainerClickMethod = null;
 
     @Override
     public void onInitializeClient() {
@@ -213,6 +217,36 @@ public class AttributeSwapMod implements ClientModInitializer {
         });
     }
 
+    /**
+     * 兼容 26.3 映射的背包格位点击辅助方法（自动匹配 handleContainerInput / handleInventoryMouseClick）
+     */
+    private void clickContainerSlot(Minecraft client, int syncId, int slotId, int button, ContainerInput inputType) {
+        MultiPlayerGameMode gm = client.gameMode;
+        LocalPlayer player = client.player;
+        if (gm == null || player == null) return;
+        try {
+            if (cachedContainerClickMethod == null) {
+                for (Method m : gm.getClass().getMethods()) {
+                    Class<?>[] params = m.getParameterTypes();
+                    if (params.length == 5
+                            && params[0] == int.class
+                            && params[1] == int.class
+                            && params[2] == int.class
+                            && params[3] == ContainerInput.class
+                            && params[4].isAssignableFrom(LocalPlayer.class)) {
+                        cachedContainerClickMethod = m;
+                        break;
+                    }
+                }
+            }
+            if (cachedContainerClickMethod != null) {
+                cachedContainerClickMethod.invoke(gm, syncId, slotId, button, inputType, player);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
     private void checkAutoChestplateOnGround(Minecraft client) {
         LocalPlayer player = client.player;
         if (player == null || client.gameMode == null) return;
@@ -265,10 +299,10 @@ public class AttributeSwapMod implements ClientModInitializer {
         int sourceContainerSlot = (chestplateInvSlot < 9) ? (36 + chestplateInvSlot) : chestplateInvSlot;
         int armorChestContainerSlot = 6;
 
-        client.gameMode.handleInventoryMouseClick(syncId, sourceContainerSlot, 0, ContainerInput.PICKUP, player);
-        client.gameMode.handleInventoryMouseClick(syncId, armorChestContainerSlot, 0, ContainerInput.PICKUP, player);
+        clickContainerSlot(client, syncId, sourceContainerSlot, 0, ContainerInput.PICKUP);
+        clickContainerSlot(client, syncId, armorChestContainerSlot, 0, ContainerInput.PICKUP);
         if (!player.inventoryMenu.getCarried().isEmpty()) {
-            client.gameMode.handleInventoryMouseClick(syncId, sourceContainerSlot, 0, ContainerInput.PICKUP, player);
+            clickContainerSlot(client, syncId, sourceContainerSlot, 0, ContainerInput.PICKUP);
         }
 
         player.sendOverlayMessage(Component.literal("§b[自动护甲] §a落地已自动换回胸甲"));
@@ -411,10 +445,10 @@ public class AttributeSwapMod implements ClientModInitializer {
         int syncId = player.inventoryMenu.containerId;
         int hotbarContainerSlot = 36 + targetHotbarSlot;
 
-        client.gameMode.handleInventoryMouseClick(syncId, backpackSlot, 0, ContainerInput.PICKUP, player);
-        client.gameMode.handleInventoryMouseClick(syncId, hotbarContainerSlot, 0, ContainerInput.PICKUP, player);
+        clickContainerSlot(client, syncId, backpackSlot, 0, ContainerInput.PICKUP);
+        clickContainerSlot(client, syncId, hotbarContainerSlot, 0, ContainerInput.PICKUP);
         if (!player.inventoryMenu.getCarried().isEmpty()) {
-            client.gameMode.handleInventoryMouseClick(syncId, backpackSlot, 0, ContainerInput.PICKUP, player);
+            clickContainerSlot(client, syncId, backpackSlot, 0, ContainerInput.PICKUP);
         }
         return true;
     }
@@ -538,162 +572,3 @@ public class AttributeSwapMod implements ClientModInitializer {
         tntStageTimer = 0;
         tntOriginalSlot = -1;
     }
-
-    private int findRailSlot(Player player) {
-        int configured = AttributeSwapConfig.INSTANCE.railSlot4;
-        if (configured >= 1 && configured <= 9 && isRailItem(player.getInventory().getItem(configured - 1))) {
-            return configured - 1;
-        }
-        for (int i = 0; i < 9; i++) {
-            if (isRailItem(player.getInventory().getItem(i))) return i;
-        }
-        return -1;
-    }
-
-    private int findTntMinecartSlot(Player player) {
-        int configured = AttributeSwapConfig.INSTANCE.tntCartSlot4;
-        if (configured >= 1 && configured <= 9 && player.getInventory().getItem(configured - 1).is(Items.TNT_MINECART)) {
-            return configured - 1;
-        }
-        for (int i = 0; i < 9; i++) {
-            if (player.getInventory().getItem(i).is(Items.TNT_MINECART)) return i;
-        }
-        return -1;
-    }
-
-    private int findIgniterSlot(Player player) {
-        for (int i = 0; i < 9; i++) {
-            ItemStack stack = player.getInventory().getItem(i);
-            if (stack.is(Items.FLINT_AND_STEEL) || stack.is(Items.FIRE_CHARGE)) return i;
-        }
-        return -1;
-    }
-
-    private void handlePearlDoubleRightClick(Minecraft client) {
-        Player player = client.player;
-        if (player == null) return;
-        boolean holdingPearl = player.getMainHandItem().is(Items.ENDER_PEARL);
-        if (pearlDoubleClickTimer > 0) {
-            pearlDoubleClickTimer = 0;
-            int windChargeSlot = findWindChargeSlot(player);
-            if (windChargeSlot >= 0) {
-                syncSlotToServer(client, windChargeSlot);
-                pendingWindChargeUse = true;
-            }
-        } else if (holdingPearl) {
-            pearlDoubleClickTimer = DOUBLE_CLICK_WINDOW_TICKS;
-        }
-    }
-
-    private void tryStartCombo(Minecraft client) {
-        Player player = client.player;
-        if (player == null) return;
-        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
-        int slotA = -1, slotB = -1;
-        if (cfg.enabled1) { slotA = cfg.primarySlot1 - 1; slotB = cfg.secondarySlot1 - 1; }
-        else if (cfg.enabled2) { slotA = cfg.primarySlot2 - 1; slotB = cfg.secondarySlot2 - 1; }
-        else if (cfg.enabled3) { slotA = cfg.primarySlot3 - 1; slotB = cfg.secondarySlot3 - 1; }
-        if (slotA < 0 || slotA >= 9) return;
-
-        int currentSlot = player.getInventory().getSelectedSlot();
-        ItemStack currentItem = player.getMainHandItem();
-        ItemStack stackA = player.getInventory().getItem(slotA);
-        ItemStack stackB = (slotB >= 0 && slotB < 9) ? player.getInventory().getItem(slotB) : ItemStack.EMPTY;
-
-        if (currentItem.is(Items.MACE)) {
-            if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) { syncSlotToServer(client, slotB); return; }
-            if (stackA.is(Items.WIND_CHARGE) && currentSlot != slotA) { syncSlotToServer(client, slotA); return; }
-            if (isSpearItem(stackA) && currentSlot != slotA) {
-                if (player.onGround()) {
-                    int windChargeSlot = findWindChargeSlot(player);
-                    syncSlotToServer(client, windChargeSlot >= 0 ? windChargeSlot : slotA);
-                    return;
-                }
-            } else {
-                return;
-            }
-        }
-
-        if (isSpearItem(stackA) || isSpearItem(stackB)) {
-            int spearSlot = isSpearItem(stackA) ? slotA : slotB;
-            int followUpSlot = (spearSlot == slotA) ? slotB : slotA;
-            syncSlotToServer(client, spearSlot);
-            if (followUpSlot >= 0 && followUpSlot < 9 && followUpSlot != spearSlot) {
-                attackSlot = spearSlot;
-                returnSlot = followUpSlot;
-                stageTimer = Math.max(1, cfg.attackDelayTicks);
-                comboStage = 3;
-            }
-            return;
-        }
-
-        int targetMaceSlot = slotA;
-        int targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
-        if (stackB.is(Items.MACE)) { targetMaceSlot = slotB; targetReturnSlot = slotA; }
-        else if (stackA.is(Items.MACE)) { targetMaceSlot = slotA; targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot; }
-
-        while (client.options.keyAttack.consumeClick()) {}
-        syncSlotToServer(client, targetMaceSlot);
-        attackSlot = targetMaceSlot;
-        returnSlot = targetReturnSlot;
-        stageTimer = Math.max(1, cfg.attackDelayTicks);
-        comboStage = 1;
-    }
-
-    private boolean isSpearItem(ItemStack stack) {
-        if (stack.isEmpty()) return false;
-        Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
-        return id != null && id.getPath().contains("spear");
-    }
-
-    private int findWindChargeSlot(Player player) {
-        for (int i = 0; i < 9; i++) {
-            if (player.getInventory().getItem(i).is(Items.WIND_CHARGE)) return i;
-        }
-        return -1;
-    }
-
-    private void performRealAttack(Minecraft client) {
-        if (client.player == null || client.gameMode == null) return;
-        HitResult hit = client.hitResult;
-        if (hit != null && hit.getType() == HitResult.Type.ENTITY && hit instanceof EntityHitResult entityHit) {
-            client.gameMode.attack(client.player, entityHit.getEntity());
-        }
-        client.player.resetAttackStrengthTicker();
-    }
-
-    private void resetCombo() {
-        comboStage = 0; stageTimer = 0; attackSlot = -1; returnSlot = -1;
-    }
-
-    private void onPresetToggled(Minecraft client, String presetName, boolean enabled, boolean exclusiveGroup, boolean autoEquipped) {
-        if (exclusiveGroup) resetCombo();
-        AttributeSwapConfig.save();
-        sendEnabledState();
-        if (client.player != null) {
-            String displayName = (presetName == null || presetName.isBlank()) ? "未命名预设" : presetName;
-            String suffix = exclusiveGroup ? "（已自动关闭其他模式）" : "";
-            String equipTip = autoEquipped ? " §e[已自动从背包配装]" : "";
-            client.player.sendOverlayMessage(
-                    Component.literal("§6[" + displayName + "] §f" + (enabled ? "§a已开启" + suffix + equipTip : "§c已关闭"))
-            );
-        }
-    }
-
-    public static void syncKeyMappingsFromConfig() {
-        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
-        if (toggleKey1 != null) toggleKey1.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key1));
-        if (toggleKey2 != null) toggleKey2.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key2));
-        if (toggleKey3 != null) toggleKey3.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key3));
-        if (toggleKey4 != null) toggleKey4.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key4));
-        KeyMapping.resetMapping();
-    }
-
-    public static void sendEnabledState() {
-        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
-        boolean anyEnabled = cfg.enabled1 || cfg.enabled2 || cfg.enabled3 || cfg.enabled4;
-        if (ClientPlayNetworking.canSend(AttributeSwapEnabledPayload.TYPE)) {
-            ClientPlayNetworking.send(new AttributeSwapEnabledPayload(anyEnabled));
-        }
-    }
-}
