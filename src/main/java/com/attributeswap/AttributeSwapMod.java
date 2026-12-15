@@ -22,7 +22,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static KeyMapping toggleKey2;
     private static KeyMapping toggleKey3;
 
-    // 连招状态机：
+    // 连招状态机（原有左键 Mode 1 / Mode 2 / Mode 3 逻辑，完全保持原样）：
     // 0 = 空闲
     // 1 = 重锤模式：已切到重锤，等待缓冲后砸下
     // 2 = 已完成攻击，等待停留缓冲后切到副栏位（如胸甲或风弹）
@@ -33,6 +33,11 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static int returnSlot = -1;
 
     private static boolean wasAttackDown = false;
+
+    // 新增：末影珍珠双击右键切风弹（Pearl Catching）状态变量
+    private static boolean wasUseDown = false;
+    private static int pearlDoubleClickTimer = 0;
+    private static final int DOUBLE_CLICK_WINDOW_TICKS = 7; // 双击判定窗口：7 Tick（350毫秒）
 
     @Override
     public void onInitializeClient() {
@@ -66,16 +71,25 @@ public class AttributeSwapMod implements ClientModInitializer {
 
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> sendEnabledState());
 
-        // 1. 在原版处理左键攻击【之前】检测
+        // 1. 在原版处理按键【之前】检测
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
             if (client.player != null && client.mouseHandler.isMouseGrabbed()) {
+                // 【原有功能】左键攻击连招检测（完全未修改）
                 boolean attackDown = client.options.keyAttack.isDown();
                 if (attackDown && !wasAttackDown && comboStage == 0) {
                     tryStartCombo(client);
                 }
                 wasAttackDown = attackDown;
+
+                // 【新增功能】手持末影珍珠双击右键自动切风弹（Pearl Catching）
+                boolean useDown = client.options.keyUse.isDown();
+                if (useDown && !wasUseDown) {
+                    handlePearlDoubleRightClick(client);
+                }
+                wasUseDown = useDown;
             } else {
                 wasAttackDown = false;
+                wasUseDown = false;
             }
         });
 
@@ -96,11 +110,17 @@ public class AttributeSwapMod implements ClientModInitializer {
 
             if (client.player == null) {
                 resetCombo();
+                pearlDoubleClickTimer = 0;
                 return;
             }
 
+            // 递减珍珠双击计时器
+            if (pearlDoubleClickTimer > 0) {
+                pearlDoubleClickTimer--;
+            }
+
+            // 以下为原有的左键连招状态机（完全未修改）
             if (comboStage == 1) {
-                // 模式 A（重锤模式）：缓冲延迟结束后，用重锤砸下去
                 if (stageTimer > 0) {
                     stageTimer--;
                 }
@@ -119,14 +139,12 @@ public class AttributeSwapMod implements ClientModInitializer {
                     }
                 }
             } else if (comboStage == 3) {
-                // 模式 B（长矛突进接重锤）：长矛突进飞出后，在接触敌人瞬间切到重锤并砸下！
                 if (stageTimer > 0) {
                     stageTimer--;
                 }
                 if (stageTimer <= 0) {
                     if (returnSlot >= 0) {
                         SlotSwapper.swapWithHotbar(returnSlot);
-                        // 如果切过去的是重锤，自动在突进终点补一记重锤砸击
                         if (client.player.getInventory().getItem(returnSlot).is(Items.MACE)) {
                             performRealAttack(client);
                         }
@@ -134,7 +152,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                     resetCombo();
                 }
             } else if (comboStage == 2) {
-                // 攻击后停留缓冲结束，切回原栏位（如第 3 格胸甲）
                 if (stageTimer > 0) {
                     stageTimer--;
                 }
@@ -147,6 +164,38 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         });
     }
+
+    /**
+     * 手持末影珍珠（Ender Pearl）时：
+     * - 第一次右键：正常丢出末影珍珠，并开启双击倒计时
+     * - 倒计时内第二次右键：自动切换到快捷栏中的风弹（Wind Charge），让这一下右键直接射出风弹抓珍珠！
+     */
+    private void handlePearlDoubleRightClick(Minecraft client) {
+        Player player = client.player;
+        if (player == null) return;
+
+        // 只有当前主手拿着末影珍珠时才生效
+        if (!player.getMainHandItem().is(Items.ENDER_PEARL)) {
+            pearlDoubleClickTimer = 0;
+            return;
+        }
+
+        if (pearlDoubleClickTimer > 0) {
+            // 这是在窗口期内的第二次右键（双击触发）！
+            pearlDoubleClickTimer = 0;
+            int windChargeSlot = findWindChargeSlot(player);
+            if (windChargeSlot >= 0) {
+                // 在原版处理本次右键使用物品之前切换到风弹，
+                // 这样原版紧接着就会把风弹发射出去，完美完成 Pearl Catching！
+                SlotSwapper.swapWithHotbar(windChargeSlot);
+            }
+        } else {
+            // 第一次右键：放行正常丢珍珠，开始记录双击窗口
+            pearlDoubleClickTimer = DOUBLE_CLICK_WINDOW_TICKS;
+        }
+    }
+
+    // ==================== 以下为原有左键连招代码（一字未改） ====================
 
     private void tryStartCombo(Minecraft client) {
         Player player = client.player;
@@ -176,9 +225,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         ItemStack stackA = player.getInventory().getItem(slotA);
         ItemStack stackB = (slotB >= 0 && slotB < 9) ? player.getInventory().getItem(slotB) : ItemStack.EMPTY;
 
-        // 1. 如果当前手里已经拿着重锤（Mace）：
         if (currentItem.is(Items.MACE)) {
-            // 如果预设里有风弹（Wind Charge）或长矛（Spear），且你点左键想切回去继续连招：
             if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) {
                 SlotSwapper.swapWithHotbar(slotB);
                 return;
@@ -187,9 +234,7 @@ public class AttributeSwapMod implements ClientModInitializer {
                 SlotSwapper.swapWithHotbar(slotA);
                 return;
             }
-            // 如果是长矛+重锤预设（Mode 1），砸完重锤再点左键，如果快捷栏有风弹则切风弹，否则切回长矛
             if (isSpearItem(stackA) && currentSlot != slotA) {
-                // 优先找快捷栏里的风弹，方便你砸完直接风弹起飞；没有风弹则切回长矛
                 int windChargeSlot = findWindChargeSlot(player);
                 if (windChargeSlot >= 0) {
                     SlotSwapper.swapWithHotbar(windChargeSlot);
@@ -198,30 +243,24 @@ public class AttributeSwapMod implements ClientModInitializer {
                 }
                 return;
             }
-            // 如果是 Elytra Mace 模式直接拿重锤砸人，0延迟放行！
             return;
         }
 
-        // 2. 专门处理【长矛（Spear）模式】（如 Mode 1：Spear + Mace）
         if (isSpearItem(stackA) || isSpearItem(stackB)) {
             int spearSlot = isSpearItem(stackA) ? slotA : slotB;
             int followUpSlot = (spearSlot == slotA) ? slotB : slotA;
 
-            // 立刻切到长矛，并且【绝对不吞掉左键点击】！
-            // 让原版在这一 Tick 直接用长矛触发完整的 Lunge / Dash 突进！
             SlotSwapper.swapWithHotbar(spearSlot);
 
             if (followUpSlot >= 0 && followUpSlot < 9 && followUpSlot != spearSlot) {
                 attackSlot = spearSlot;
                 returnSlot = followUpSlot;
-                // 等长矛突进飞出 2 Tick 后，自动切到重锤砸下去
                 stageTimer = Math.max(1, cfg.attackDelayTicks);
                 comboStage = 3;
             }
             return;
         }
 
-        // 3. 专门处理【Elytra Mace 模式】（如 Mode 2：3号胸甲 + 8号重锤，已验证完美生效）
         int targetMaceSlot = slotA;
         int targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
 
@@ -234,7 +273,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
 
         while (client.options.keyAttack.consumeClick()) {
-            // 仅在重锤模式前清空胸甲/杂物的空挥
         }
 
         SlotSwapper.swapWithHotbar(targetMaceSlot);
@@ -246,18 +284,12 @@ public class AttributeSwapMod implements ClientModInitializer {
         comboStage = 1;
     }
 
-    /**
-     * 判断物品是否为长矛（兼容原版 26.3 新武器 Spear 或模组添加的长矛）
-     */
     private boolean isSpearItem(ItemStack stack) {
         if (stack.isEmpty()) return false;
         Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
         return id != null && id.getPath().contains("spear");
     }
 
-    /**
-     * 在快捷栏（0-8）中寻找风弹（Wind Charge）
-     */
     private int findWindChargeSlot(Player player) {
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getItem(i).is(Items.WIND_CHARGE)) {
