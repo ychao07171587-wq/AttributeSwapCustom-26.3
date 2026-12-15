@@ -31,11 +31,11 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     private static boolean wasAttackDown = false;
 
-    // 新增：末影珍珠双击右键切风弹（Pearl Catching）状态变量
+    // 末影珍珠双击右键切风弹（Pearl Catching）状态变量
     private static boolean wasUseDown = false;
     private static int pearlDoubleClickTimer = 0;
     private static boolean pendingWindChargeUse = false;
-    private static final int DOUBLE_CLICK_WINDOW_TICKS = 12; // 放宽到 12 Tick（0.6秒），双击更轻松触发
+    private static final int DOUBLE_CLICK_WINDOW_TICKS = 12;
 
     @Override
     public void onInitializeClient() {
@@ -72,14 +72,12 @@ public class AttributeSwapMod implements ClientModInitializer {
         // 1. 在原版处理按键【之前】检测
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
             if (client.player != null && client.mouseHandler.isMouseGrabbed()) {
-                // 【原有功能】左键攻击连招检测（完全未修改）
                 boolean attackDown = client.options.keyAttack.isDown();
                 if (attackDown && !wasAttackDown && comboStage == 0) {
                     tryStartCombo(client);
                 }
                 wasAttackDown = attackDown;
 
-                // 【新增功能】手持末影珍珠双击右键自动切风弹（Pearl Catching）
                 boolean useDown = client.options.keyUse.isDown();
                 if (useDown && !wasUseDown) {
                     handlePearlDoubleRightClick(client);
@@ -91,18 +89,33 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         });
 
-        // 2. 分阶段执行连招
+        // 2. 分阶段执行连招 & 互斥切换预设
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (toggleKey1.consumeClick()) {
-                cfg.enabled1 = !cfg.enabled1;
+                boolean nextState = !cfg.enabled1;
+                cfg.enabled1 = nextState;
+                if (nextState) {
+                    cfg.enabled2 = false;
+                    cfg.enabled3 = false;
+                }
                 onPresetToggled(client, cfg.name1, cfg.enabled1);
             }
             while (toggleKey2.consumeClick()) {
-                cfg.enabled2 = !cfg.enabled2;
+                boolean nextState = !cfg.enabled2;
+                cfg.enabled2 = nextState;
+                if (nextState) {
+                    cfg.enabled1 = false;
+                    cfg.enabled3 = false;
+                }
                 onPresetToggled(client, cfg.name2, cfg.enabled2);
             }
             while (toggleKey3.consumeClick()) {
-                cfg.enabled3 = !cfg.enabled3;
+                boolean nextState = !cfg.enabled3;
+                cfg.enabled3 = nextState;
+                if (nextState) {
+                    cfg.enabled1 = false;
+                    cfg.enabled2 = false;
+                }
                 onPresetToggled(client, cfg.name3, cfg.enabled3);
             }
 
@@ -113,12 +126,10 @@ public class AttributeSwapMod implements ClientModInitializer {
                 return;
             }
 
-            // 递减珍珠双击计时器
             if (pearlDoubleClickTimer > 0) {
                 pearlDoubleClickTimer--;
             }
 
-            // 如果刚刚通过双击珍珠切到了风弹，确保这一下风弹稳稳发射出去（不受珍珠冷却影响）
             if (pendingWindChargeUse) {
                 pendingWindChargeUse = false;
                 if (client.player.getMainHandItem().is(Items.WIND_CHARGE) && client.gameMode != null) {
@@ -126,7 +137,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                 }
             }
 
-            // 以下为原有的左键连招状态机（完全未修改）
             if (comboStage == 1) {
                 if (stageTimer > 0) {
                     stageTimer--;
@@ -172,11 +182,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         });
     }
 
-    /**
-     * 手持末影珍珠（Ender Pearl）时：
-     * - 第一次右键：正常丢出末影珍珠，并开启双击倒计时（即使最后一颗珍珠丢完变空手也能记住）
-     * - 倒计时内第二次右键：自动切换到快捷栏中的风弹（Wind Charge），并自动发射风弹完成 Pearl Catching！
-     */
     private void handlePearlDoubleRightClick(Minecraft client) {
         Player player = client.player;
         if (player == null) return;
@@ -184,21 +189,16 @@ public class AttributeSwapMod implements ClientModInitializer {
         boolean holdingPearl = player.getMainHandItem().is(Items.ENDER_PEARL);
 
         if (pearlDoubleClickTimer > 0) {
-            // 这是在窗口期内的第二次右键（双击触发）！
             pearlDoubleClickTimer = 0;
             int windChargeSlot = findWindChargeSlot(player);
             if (windChargeSlot >= 0) {
                 SlotSwapper.swapWithHotbar(windChargeSlot);
-                // 标记在当前 Tick 结束时直接调用 useItem 发射风弹，避免原版右键冷却吞掉本次发射
                 pendingWindChargeUse = true;
             }
         } else if (holdingPearl) {
-            // 第一次右键且手里拿着末影珍珠：放行正常丢珍珠，开始记录双击窗口
             pearlDoubleClickTimer = DOUBLE_CLICK_WINDOW_TICKS;
         }
     }
-
-    // ==================== 以下为原有左键连招代码（一字未改） ====================
 
     private void tryStartCombo(Minecraft client) {
         Player player = client.player;
@@ -320,12 +320,14 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private void onPresetToggled(Minecraft client, String presetName, boolean enabled) {
+        // 切换模式时清空未完成的连招状态，避免残留上一个模式的切刀动作
+        resetCombo();
         AttributeSwapConfig.save();
         sendEnabledState();
         if (client.player != null) {
             String displayName = (presetName == null || presetName.isBlank()) ? "未命名预设" : presetName;
             client.player.sendOverlayMessage(
-                    Component.literal("§6[" + displayName + "] §f" + (enabled ? "§a已开启" : "§c已关闭"))
+                    Component.literal("§6[" + displayName + "] §f" + (enabled ? "§a已开启（已自动关闭其他模式）" : "§c已关闭"))
             );
         }
     }
