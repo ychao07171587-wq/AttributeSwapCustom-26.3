@@ -16,13 +16,17 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+
+import java.util.function.Predicate;
 
 public class AttributeSwapMod implements ClientModInitializer {
     private static KeyMapping toggleKey1;
@@ -103,23 +107,27 @@ public class AttributeSwapMod implements ClientModInitializer {
                 boolean nextState = !cfg.enabled1;
                 cfg.enabled1 = nextState;
                 if (nextState) { cfg.enabled2 = false; cfg.enabled3 = false; }
-                onPresetToggled(client, cfg.name1, cfg.enabled1, true);
+                boolean equipped = nextState && autoEquipForCombatPreset(client, 1);
+                onPresetToggled(client, cfg.name1, cfg.enabled1, true, equipped);
             }
             while (toggleKey2.consumeClick()) {
                 boolean nextState = !cfg.enabled2;
                 cfg.enabled2 = nextState;
                 if (nextState) { cfg.enabled1 = false; cfg.enabled3 = false; }
-                onPresetToggled(client, cfg.name2, cfg.enabled2, true);
+                boolean equipped = nextState && autoEquipForCombatPreset(client, 2);
+                onPresetToggled(client, cfg.name2, cfg.enabled2, true, equipped);
             }
             while (toggleKey3.consumeClick()) {
                 boolean nextState = !cfg.enabled3;
                 cfg.enabled3 = nextState;
                 if (nextState) { cfg.enabled1 = false; cfg.enabled2 = false; }
-                onPresetToggled(client, cfg.name3, cfg.enabled3, true);
+                boolean equipped = nextState && autoEquipForCombatPreset(client, 3);
+                onPresetToggled(client, cfg.name3, cfg.enabled3, true, equipped);
             }
             while (toggleKey4.consumeClick()) {
                 cfg.enabled4 = !cfg.enabled4;
-                onPresetToggled(client, cfg.name4, cfg.enabled4, false);
+                boolean equipped = cfg.enabled4 && autoEquipForInstaCart(client);
+                onPresetToggled(client, cfg.name4, cfg.enabled4, false, equipped);
             }
 
             while (autoTntCartKey.consumeClick()) {
@@ -184,6 +192,170 @@ public class AttributeSwapMod implements ClientModInitializer {
                 }
             }
         });
+    }
+
+    /**
+     * 严格按照你在配置里设定的快捷栏格位（slotA / slotB），
+     * 直接从主背包调出该模式需要的装备并无条件与原格位物品互换。
+     */
+    private boolean autoEquipForCombatPreset(Minecraft client, int presetIndex) {
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null || client.screen != null) return false;
+
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+        int slotA = -1, slotB = -1;
+        String presetName = "";
+        if (presetIndex == 1) {
+            slotA = cfg.primarySlot1 - 1;
+            slotB = cfg.secondarySlot1 - 1;
+            presetName = cfg.name1;
+        } else if (presetIndex == 2) {
+            slotA = cfg.primarySlot2 - 1;
+            slotB = cfg.secondarySlot2 - 1;
+            presetName = cfg.name2;
+        } else if (presetIndex == 3) {
+            slotA = cfg.primarySlot3 - 1;
+            slotB = cfg.secondarySlot3 - 1;
+            presetName = cfg.name3;
+        }
+
+        if (slotA < 0 || slotA >= 9) return false;
+
+        String lowerName = presetName == null ? "" : presetName.toLowerCase();
+        boolean swappedAny = false;
+
+        boolean isElytraMode = lowerName.contains("elytra") || lowerName.contains("鞘翅") || lowerName.contains("护甲");
+        boolean wantSpearInA = lowerName.contains("spear") || lowerName.contains("矛") || presetIndex == 1;
+        boolean wantMaceInB = lowerName.contains("mace") || lowerName.contains("锤") || presetIndex == 1 || presetIndex == 2;
+        boolean wantWindInB = lowerName.contains("wind") || lowerName.contains("风");
+
+        if (isElytraMode) {
+            if (forceSwapIntoHotbar(client, slotA, this::isElytraOrChestplate)) swappedAny = true;
+        } else if (wantSpearInA) {
+            if (forceSwapIntoHotbar(client, slotA, this::isSpearItem)) {
+                swappedAny = true;
+            } else if (forceSwapIntoHotbar(client, slotA, s -> s.is(Items.MACE))) {
+                swappedAny = true;
+            }
+        } else {
+            if (forceSwapIntoHotbar(client, slotA, s -> s.is(Items.MACE))) {
+                swappedAny = true;
+            } else if (forceSwapIntoHotbar(client, slotA, this::isSwordOrAxe)) {
+                swappedAny = true;
+            }
+        }
+
+        if (slotB >= 0 && slotB < 9 && slotB != slotA) {
+            if (wantWindInB) {
+                if (forceSwapIntoHotbar(client, slotB, s -> s.is(Items.WIND_CHARGE))) swappedAny = true;
+            } else if (wantMaceInB) {
+                if (forceSwapIntoHotbar(client, slotB, s -> s.is(Items.MACE))) {
+                    swappedAny = true;
+                } else if (forceSwapIntoHotbar(client, slotB, s -> s.is(Items.WIND_CHARGE))) {
+                    swappedAny = true;
+                }
+            } else if (isElytraMode) {
+                if (forceSwapIntoHotbar(client, slotB, s -> s.is(Items.MACE))) swappedAny = true;
+            } else {
+                if (forceSwapIntoHotbar(client, slotB, s -> s.is(Items.WIND_CHARGE))) {
+                    swappedAny = true;
+                } else if (forceSwapIntoHotbar(client, slotB, this::isSwordOrAxe)) {
+                    swappedAny = true;
+                }
+            }
+        }
+
+        return swappedAny;
+    }
+
+    /**
+     * 开启 Mode 4（瞬爆矿车）时：
+     * - 3号格（索引2）：强制从背包调出弓（直接顶替原本的鞘翅/护甲等）
+     * - 6号格（索引5，或配置的 railSlot4）：强制从背包调出铁轨
+     * - 7号格（索引6，或配置的 tntCartSlot4）：强制从背包调出 TNT 矿车
+     */
+    private boolean autoEquipForInstaCart(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null || client.screen != null) return false;
+
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+        boolean swappedAny = false;
+
+        // 3号格放弓（索引 2）
+        int targetBowSlot = 2;
+        if (forceSwapIntoHotbar(client, targetBowSlot, s -> s.is(Items.BOW))) {
+            swappedAny = true;
+        }
+
+        // 6号格放铁轨（默认索引 5，若你在配置里改了 railSlot4 则跟随配置）
+        int targetRailSlot = (cfg.railSlot4 >= 1 && cfg.railSlot4 <= 9) ? cfg.railSlot4 - 1 : 5;
+        if (forceSwapIntoHotbar(client, targetRailSlot, this::isRailItem)) {
+            swappedAny = true;
+        }
+
+        // 7号格放 TNT 矿车（默认索引 6，若你在配置里改了 tntCartSlot4 则跟随配置）
+        int targetCartSlot = (cfg.tntCartSlot4 >= 1 && cfg.tntCartSlot4 <= 9) ? cfg.tntCartSlot4 - 1 : 6;
+        if (forceSwapIntoHotbar(client, targetCartSlot, s -> s.is(Items.TNT_MINECART))) {
+            swappedAny = true;
+        }
+
+        return swappedAny;
+    }
+
+    /**
+     * 无条件强制把主背包（9~35格）里的目标装备，与快捷栏指定格位（0~8格）的物品直接互换位置。
+     */
+    private boolean forceSwapIntoHotbar(Minecraft client, int targetHotbarSlot, Predicate<ItemStack> matcher) {
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null || targetHotbarSlot < 0 || targetHotbarSlot >= 9) {
+            return false;
+        }
+
+        Inventory inv = player.getInventory();
+        if (matcher.test(inv.getItem(targetHotbarSlot))) {
+            return false;
+        }
+
+        int backpackSlot = -1;
+        for (int i = 9; i < 36; i++) {
+            if (matcher.test(inv.getItem(i))) {
+                backpackSlot = i;
+                break;
+            }
+        }
+        if (backpackSlot < 0) {
+            return false;
+        }
+
+        int syncId = player.inventoryMenu.containerId;
+        int hotbarContainerSlot = 36 + targetHotbarSlot;
+
+        client.gameMode.handleInventoryMouseClick(syncId, backpackSlot, 0, ClickType.PICKUP, player);
+        client.gameMode.handleInventoryMouseClick(syncId, hotbarContainerSlot, 0, ClickType.PICKUP, player);
+        if (!player.inventoryMenu.getCarried().isEmpty()) {
+            client.gameMode.handleInventoryMouseClick(syncId, backpackSlot, 0, ClickType.PICKUP, player);
+        }
+        return true;
+    }
+
+    private boolean isElytraOrChestplate(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        if (stack.is(Items.ELYTRA)) return true;
+        Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+        return id != null && id.getPath().endsWith("_chestplate");
+    }
+
+    private boolean isSwordOrAxe(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+        if (id == null) return false;
+        String path = id.getPath();
+        return path.endsWith("_sword") || path.endsWith("_axe");
+    }
+
+    private boolean isRailItem(ItemStack stack) {
+        return stack.is(Items.RAIL) || stack.is(Items.POWERED_RAIL)
+                || stack.is(Items.DETECTOR_RAIL) || stack.is(Items.ACTIVATOR_RAIL);
     }
 
     private void syncSlotToServer(Minecraft client, int slot) {
@@ -285,18 +457,22 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     private int findRailSlot(Player player) {
         int configured = AttributeSwapConfig.INSTANCE.railSlot4;
-        if (configured >= 1 && configured <= 9) return configured - 1;
+        int preferred = (configured >= 1 && configured <= 9) ? configured - 1 : 5;
+        if (isRailItem(player.getInventory().getItem(preferred))) {
+            return preferred;
+        }
         for (int i = 0; i < 9; i++) {
-            ItemStack stack = player.getInventory().getItem(i);
-            if (stack.is(Items.RAIL) || stack.is(Items.POWERED_RAIL)
-                    || stack.is(Items.DETECTOR_RAIL) || stack.is(Items.ACTIVATOR_RAIL)) return i;
+            if (isRailItem(player.getInventory().getItem(i))) return i;
         }
         return -1;
     }
 
     private int findTntMinecartSlot(Player player) {
         int configured = AttributeSwapConfig.INSTANCE.tntCartSlot4;
-        if (configured >= 1 && configured <= 9) return configured - 1;
+        int preferred = (configured >= 1 && configured <= 9) ? configured - 1 : 6;
+        if (player.getInventory().getItem(preferred).is(Items.TNT_MINECART)) {
+            return preferred;
+        }
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getItem(i).is(Items.TNT_MINECART)) return i;
         }
@@ -346,7 +522,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) { syncSlotToServer(client, slotB); return; }
             if (stackA.is(Items.WIND_CHARGE) && currentSlot != slotA) { syncSlotToServer(client, slotA); return; }
             if (isSpearItem(stackA) && currentSlot != slotA) {
-                // 在地面时切风爆弹准备起跳；已经被 Wind Burst 弹飞在半空时直接切长矛出 Spear Dash，不吞第一下！
                 if (player.onGround()) {
                     int windChargeSlot = findWindChargeSlot(player);
                     syncSlotToServer(client, windChargeSlot >= 0 ? windChargeSlot : slotA);
@@ -409,15 +584,16 @@ public class AttributeSwapMod implements ClientModInitializer {
         comboStage = 0; stageTimer = 0; attackSlot = -1; returnSlot = -1;
     }
 
-    private void onPresetToggled(Minecraft client, String presetName, boolean enabled, boolean exclusiveGroup) {
+    private void onPresetToggled(Minecraft client, String presetName, boolean enabled, boolean exclusiveGroup, boolean autoEquipped) {
         if (exclusiveGroup) resetCombo();
         AttributeSwapConfig.save();
         sendEnabledState();
         if (client.player != null) {
             String displayName = (presetName == null || presetName.isBlank()) ? "未命名预设" : presetName;
             String suffix = exclusiveGroup ? "（已自动关闭其他模式）" : "";
+            String equipTip = autoEquipped ? " §e[已自动从背包配装]" : "";
             client.player.sendOverlayMessage(
-                    Component.literal("§6[" + displayName + "] §f" + (enabled ? "§a已开启" + suffix : "§c已关闭"))
+                    Component.literal("§6[" + displayName + "] §f" + (enabled ? "§a已开启" + suffix + equipTip : "§c已关闭"))
             );
         }
     }
