@@ -42,18 +42,13 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static boolean pendingWindChargeUse = false;
     private static final int DOUBLE_CLICK_WINDOW_TICKS = 12;
 
-    // 拟人化分段状态机：
+    // 瞬爆 + 拟人化收尾缓冲状态机：
     // 0 = 空闲
-    // 1 = 已切到铁轨，等待1Tick放铁轨并切矿车
-    // 2 = 已放铁轨并切到矿车，等待1Tick放矿车
-    // 3 = 已放矿车，停留2Tick后自然切回原武器
-    // 10 = 手动V键点火阶段
+    // 1 = 矿车已瞬爆放出，当前手上拿着矿车自然停留 2 Tick 再切回原武器
+    // 2 = 手动V键点火
     private static int tntCartStage = 0;
     private static int tntStageTimer = 0;
     private static int tntOriginalSlot = -1;
-    private static int savedRailSlot = -1;
-    private static int savedCartSlot = -1;
-    private static BlockHitResult savedBlockHit = null;
 
     private static boolean wasHoldingBowUse = false;
     private static int bowHoldTicks = 0;
@@ -134,7 +129,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             while (autoTntCartKey.consumeClick()) {
                 if (client.player != null && client.mouseHandler.isMouseGrabbed() && tntCartStage == 0) {
                     if (client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
-                        beginNaturalInstaCart(client, blockHit, false);
+                        executeInstaCart(client, blockHit, false);
                     }
                 }
             }
@@ -150,7 +145,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
 
             checkBowReleaseTrigger(client);
-            tickNaturalInstaCart(client);
+            tickNaturalReturn(client);
 
             if (pearlDoubleClickTimer > 0) pearlDoubleClickTimer--;
 
@@ -217,10 +212,10 @@ public class AttributeSwapMod implements ClientModInitializer {
             wasHoldingBowUse = true;
             bowHoldTicks++;
         } else {
-            // 玩家自己松开右键射箭后，只要蓄力 >= 3 Tick 且准星在 4.5 格方块范围内，立即启动自然分段放置
+            // 只要蓄力 >= 3 Tick 松开右键，立刻在箭高速飞行时同帧放轨放车，保证 100% 动能瞬爆！
             if (wasHoldingBowUse && bowHoldTicks >= 3 && tntCartStage == 0) {
                 if (client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
-                    beginNaturalInstaCart(client, blockHit, true);
+                    executeInstaCart(client, blockHit, true);
                 }
             }
             wasHoldingBowUse = false;
@@ -228,29 +223,45 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
     }
 
-    private void beginNaturalInstaCart(Minecraft client, BlockHitResult blockHit, boolean fromBow) {
+    private void executeInstaCart(Minecraft client, BlockHitResult blockHit, boolean fromBow) {
         LocalPlayer player = client.player;
-        if (player == null) return;
+        if (player == null || client.gameMode == null) return;
 
         int railSlot = findRailSlot(player);
         int cartSlot = findTntMinecartSlot(player);
         if (railSlot < 0 || cartSlot < 0) return;
 
         tntOriginalSlot = player.getInventory().getSelectedSlot();
-        savedRailSlot = railSlot;
-        savedCartSlot = cartSlot;
-        savedBlockHit = blockHit;
 
-        // 第 1 步（当前 Tick）：像真人按键一样先把快捷栏切到铁轨（第一人称手臂会真实抬起铁轨）
-        syncSlotToServer(client, savedRailSlot);
-        tntCartStage = fromBow ? 1 : 10;
-        tntStageTimer = 1;
+        // 1. 0延迟切铁轨并放置（趁火焰箭还在高速飞行，绝不让箭先落地减速）
+        syncSlotToServer(client, railSlot);
+        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
+
+        // 2. 0延迟切矿车并放在铁轨正中心，高速火焰箭迎面撞击直接瞬爆！
+        BlockPos railPos = blockHit.getBlockPos().relative(blockHit.getDirection());
+        BlockHitResult railCenterHit = new BlockHitResult(
+                Vec3.atCenterOf(railPos),
+                Direction.UP,
+                railPos,
+                false
+        );
+        syncSlotToServer(client, cartSlot);
+        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, railCenterHit);
+
+        if (fromBow) {
+            // 保留手部拿到矿车的自然视觉停留（2 Tick = 100ms 后再平滑切回弓），录屏看得出切栏位动作
+            tntCartStage = 1;
+            tntStageTimer = 2;
+        } else {
+            tntCartStage = 2;
+            tntStageTimer = 1;
+        }
     }
 
-    private void tickNaturalInstaCart(Minecraft client) {
+    private void tickNaturalReturn(Minecraft client) {
         if (tntCartStage == 0) return;
         LocalPlayer player = client.player;
-        if (player == null || client.gameMode == null || savedBlockHit == null) {
+        if (player == null || client.gameMode == null) {
             resetTntCartState();
             return;
         }
@@ -261,63 +272,17 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
 
         if (tntCartStage == 1) {
-            // 第 2 步（50ms 后）：放下铁轨，同时把快捷栏切到 TNT 矿车（画面里能看到手里切出了矿车）
-            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, savedBlockHit);
-            syncSlotToServer(client, savedCartSlot);
-            tntCartStage = 2;
-            tntStageTimer = 1;
-        } else if (tntCartStage == 2) {
-            // 第 3 步（再过 50ms）：在铁轨正中心放下 TNT 矿车，迎击正在飞来的火焰箭
-            BlockPos railPos = savedBlockHit.getBlockPos().relative(savedBlockHit.getDirection());
-            BlockHitResult railCenterHit = new BlockHitResult(
-                    Vec3.atCenterOf(railPos),
-                    Direction.UP,
-                    railPos,
-                    false
-            );
-            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, railCenterHit);
-            tntCartStage = 3;
-            tntStageTimer = 2; // 停留 2 Tick（100ms）模拟真人松手缓冲
-        } else if (tntCartStage == 3) {
-            // 第 4 步：自然切回原来的弓/武器，全程无任何字幕提示
+            // 自然切回原本拿的弓/武器，无任何字幕提示
             syncSlotToServer(client, tntOriginalSlot);
             resetTntCartState();
-        } else if (tntCartStage == 10) {
-            // 手动 V 键分支：放铁轨 + 切矿车
-            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, savedBlockHit);
-            syncSlotToServer(client, savedCartSlot);
-            tntCartStage = 11;
-            tntStageTimer = 1;
-        } else if (tntCartStage == 11) {
-            // 手动 V 键分支：放矿车 + 切打火石
-            BlockPos railPos = savedBlockHit.getBlockPos().relative(savedBlockHit.getDirection());
-            BlockHitResult railCenterHit = new BlockHitResult(
-                    Vec3.atCenterOf(railPos),
-                    Direction.UP,
-                    railPos,
-                    false
-            );
-            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, railCenterHit);
+        } else if (tntCartStage == 2) {
             int igniterSlot = findIgniterSlot(player);
-            if (igniterSlot >= 0) {
+            if (igniterSlot >= 0 && client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
                 syncSlotToServer(client, igniterSlot);
-                tntCartStage = 12;
-                tntStageTimer = 1;
-            } else {
-                tntCartStage = 3;
-                tntStageTimer = 2;
+                client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
             }
-        } else if (tntCartStage == 12) {
-            BlockPos railPos = savedBlockHit.getBlockPos().relative(savedBlockHit.getDirection());
-            BlockHitResult railCenterHit = new BlockHitResult(
-                    Vec3.atCenterOf(railPos),
-                    Direction.UP,
-                    railPos,
-                    false
-            );
-            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, railCenterHit);
-            tntCartStage = 3;
-            tntStageTimer = 2;
+            syncSlotToServer(client, tntOriginalSlot);
+            resetTntCartState();
         }
     }
 
@@ -325,9 +290,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         tntCartStage = 0;
         tntStageTimer = 0;
         tntOriginalSlot = -1;
-        savedRailSlot = -1;
-        savedCartSlot = -1;
-        savedBlockHit = null;
     }
 
     private int findRailSlot(Player player) {
