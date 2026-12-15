@@ -12,6 +12,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
@@ -183,6 +184,14 @@ public class AttributeSwapMod implements ClientModInitializer {
         });
     }
 
+    private void syncSlotToServer(Minecraft client, int slot) {
+        if (slot < 0 || slot >= 9) return;
+        SlotSwapper.swapWithHotbar(slot);
+        if (client.getConnection() != null) {
+            client.getConnection().send(new ServerboundSetCarriedItemPacket(slot));
+        }
+    }
+
     private void checkBowReleaseTrigger(Minecraft client) {
         LocalPlayer player = client.player;
         if (player == null) return;
@@ -197,7 +206,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             wasHoldingBowUse = true;
             bowHoldTicks++;
         } else {
-            if (wasHoldingBowUse && bowHoldTicks >= 3 && tntCartStage == 0) {
+            if (wasHoldingBowUse && bowHoldTicks >= 4 && tntCartStage == 0) {
                 startAutoTntMinecart(client, true);
             }
             wasHoldingBowUse = false;
@@ -209,32 +218,36 @@ public class AttributeSwapMod implements ClientModInitializer {
         LocalPlayer player = client.player;
         if (player == null || client.gameMode == null) return;
         if (!(client.hitResult instanceof BlockHitResult blockHit) || client.hitResult.getType() != HitResult.Type.BLOCK) {
-            player.sendOverlayMessage(Component.literal("§c[Auto TNT Cart] 准星未指着方块或距离超过 4.5 格！"));
+            player.sendOverlayMessage(Component.literal("§c[Mode 4] 准星未指着方块或超过 4.5 格！"));
             return;
         }
         int railSlot = findRailSlot(player);
         int tntCartSlot = findTntMinecartSlot(player);
         if (railSlot < 0 || tntCartSlot < 0) {
-            player.sendOverlayMessage(Component.literal("§c[Auto TNT Cart] 快捷栏缺少铁轨或 TNT 矿车！"));
+            player.sendOverlayMessage(Component.literal("§c[Mode 4] 快捷栏缺少铁轨或 TNT 矿车！"));
             return;
         }
         tntOriginalSlot = player.getInventory().getSelectedSlot();
-        SlotSwapper.swapWithHotbar(railSlot);
+
+        // 1. 强制同步服务器切到铁轨并放置
+        syncSlotToServer(client, railSlot);
         client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
 
+        // 2. 强制同步服务器切到 TNT 矿车并放到刚放出的铁轨位置上
         BlockHitResult railHit = new BlockHitResult(
                 blockHit.getLocation().add(0, 0.125, 0),
                 Direction.UP,
                 blockHit.getBlockPos().relative(blockHit.getDirection()),
                 false
         );
-        SlotSwapper.swapWithHotbar(tntCartSlot);
+        syncSlotToServer(client, tntCartSlot);
         client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, railHit);
 
         if (fromBow) {
-            if (tntOriginalSlot >= 0 && tntOriginalSlot < 9) SlotSwapper.swapWithHotbar(tntOriginalSlot);
+            syncSlotToServer(client, tntOriginalSlot);
             tntCartStage = 0;
             tntOriginalSlot = -1;
+            player.sendOverlayMessage(Component.literal("§a[Mode 4] 已触发瞬爆矿车！"));
         } else {
             tntCartStage = 2;
         }
@@ -251,10 +264,10 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (tntCartStage == 2) {
             int igniterSlot = findIgniterSlot(player);
             if (igniterSlot >= 0 && client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
-                SlotSwapper.swapWithHotbar(igniterSlot);
+                syncSlotToServer(client, igniterSlot);
                 client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
             }
-            if (tntOriginalSlot >= 0 && tntOriginalSlot < 9) SlotSwapper.swapWithHotbar(tntOriginalSlot);
+            syncSlotToServer(client, tntOriginalSlot);
             tntCartStage = 0;
             tntOriginalSlot = -1;
         }
