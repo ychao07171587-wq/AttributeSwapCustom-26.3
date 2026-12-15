@@ -19,10 +19,7 @@ public class AttributeSwapConfig {
 
     public static AttributeSwapConfig INSTANCE = new AttributeSwapConfig();
 
-    // 模拟真人手动切武器的延迟参数（单位：Tick，1 Tick = 50毫秒）
-    // 切到目标武器后，等待几个 Tick 再真正挥出左键攻击（推荐 1~2 Tick）
     public int attackDelayTicks = 2;
-    // 攻击打出后，在目标武器上停留几个 Tick 再切到副切栏位（推荐 2~4 Tick，防止切太快丢失重锤判定）
     public int postAttackHoldTicks = 3;
 
     // 预设 1
@@ -46,12 +43,26 @@ public class AttributeSwapConfig {
     public int primarySlot3 = 1;
     public int secondarySlot3 = 4;
 
+    // 预设 4（Mode 4：火焰弓射箭自动瞬爆 TNT 矿车）
+    public String name4 = "Mode 4 火焰弓矿车";
+    public boolean enabled4 = false;
+    public int key4 = InputConstants.KEY_NUMPAD4;
+    // 0 表示自动搜索快捷栏里的铁轨/TNT矿车；1-9 表示优先使用指定快捷栏位
+    public int railSlot4 = 0;
+    public int tntCartSlot4 = 0;
+
     public static void load() {
         if (CONFIG_FILE.exists()) {
             try (FileReader reader = new FileReader(CONFIG_FILE)) {
                 AttributeSwapConfig loaded = GSON.fromJson(reader, AttributeSwapConfig.class);
                 if (loaded != null) {
                     INSTANCE = loaded;
+                    if (INSTANCE.name4 == null || INSTANCE.name4.isBlank()) {
+                        INSTANCE.name4 = "Mode 4 火焰弓矿车";
+                    }
+                    if (INSTANCE.key4 == 0) {
+                        INSTANCE.key4 = InputConstants.KEY_NUMPAD4;
+                    }
                 }
             } catch (Exception e) {
                 e.printStackTrace();
