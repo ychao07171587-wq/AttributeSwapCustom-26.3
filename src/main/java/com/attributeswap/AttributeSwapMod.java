@@ -16,6 +16,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.ClickType;
@@ -52,6 +53,9 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     private static boolean wasHoldingBowUse = false;
     private static int bowHoldTicks = 0;
+
+    private static boolean wasFallFlying = false;
+    private static boolean pendingChestplateRestoreOnLand = false;
 
     @Override
     public void onInitializeClient() {
@@ -108,6 +112,9 @@ public class AttributeSwapMod implements ClientModInitializer {
                 cfg.enabled1 = nextState;
                 if (nextState) { cfg.enabled2 = false; cfg.enabled3 = false; }
                 boolean equipped = nextState && autoEquipForCombatPreset(client, 1);
+                if (nextState && !isPresetElytraMode(cfg.name1)) {
+                    pendingChestplateRestoreOnLand = true;
+                }
                 onPresetToggled(client, cfg.name1, cfg.enabled1, true, equipped);
             }
             while (toggleKey2.consumeClick()) {
@@ -115,6 +122,9 @@ public class AttributeSwapMod implements ClientModInitializer {
                 cfg.enabled2 = nextState;
                 if (nextState) { cfg.enabled1 = false; cfg.enabled3 = false; }
                 boolean equipped = nextState && autoEquipForCombatPreset(client, 2);
+                if (nextState && !isPresetElytraMode(cfg.name2)) {
+                    pendingChestplateRestoreOnLand = true;
+                }
                 onPresetToggled(client, cfg.name2, cfg.enabled2, true, equipped);
             }
             while (toggleKey3.consumeClick()) {
@@ -122,11 +132,17 @@ public class AttributeSwapMod implements ClientModInitializer {
                 cfg.enabled3 = nextState;
                 if (nextState) { cfg.enabled1 = false; cfg.enabled2 = false; }
                 boolean equipped = nextState && autoEquipForCombatPreset(client, 3);
+                if (nextState && !isPresetElytraMode(cfg.name3)) {
+                    pendingChestplateRestoreOnLand = true;
+                }
                 onPresetToggled(client, cfg.name3, cfg.enabled3, true, equipped);
             }
             while (toggleKey4.consumeClick()) {
                 cfg.enabled4 = !cfg.enabled4;
                 boolean equipped = cfg.enabled4 && autoEquipForInstaCart(client);
+                if (cfg.enabled4) {
+                    pendingChestplateRestoreOnLand = true;
+                }
                 onPresetToggled(client, cfg.name4, cfg.enabled4, false, equipped);
             }
 
@@ -145,9 +161,12 @@ public class AttributeSwapMod implements ClientModInitializer {
                 pendingWindChargeUse = false;
                 wasHoldingBowUse = false;
                 bowHoldTicks = 0;
+                wasFallFlying = false;
+                pendingChestplateRestoreOnLand = false;
                 return;
             }
 
+            checkAutoChestplateOnGround(client);
             checkBowReleaseTrigger(client);
             tickNaturalReturn(client);
 
@@ -194,10 +213,81 @@ public class AttributeSwapMod implements ClientModInitializer {
         });
     }
 
-    /**
-     * 严格按照你在配置里设定的快捷栏格位（slotA / slotB），
-     * 直接从主背包调出该模式需要的装备并无条件与原格位物品互换。
-     */
+    private void checkAutoChestplateOnGround(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null) return;
+
+        boolean currentlyFlying = player.isFallFlying();
+        boolean onGround = player.onGround();
+
+        if (wasFallFlying && !currentlyFlying && onGround) {
+            if (!isActiveElytraPreset()) {
+                pendingChestplateRestoreOnLand = true;
+            }
+        }
+        wasFallFlying = currentlyFlying;
+
+        if (!pendingChestplateRestoreOnLand) return;
+
+        if (!onGround || currentlyFlying || client.screen != null) {
+            return;
+        }
+
+        pendingChestplateRestoreOnLand = false;
+
+        ItemStack chestEquipped = player.getItemBySlot(EquipmentSlot.CHEST);
+        if (!chestEquipped.is(Items.ELYTRA)) {
+            return;
+        }
+
+        Inventory inv = player.getInventory();
+        int chestplateInvSlot = -1;
+        for (int i = 9; i < 36; i++) {
+            if (isChestplateItem(inv.getItem(i))) {
+                chestplateInvSlot = i;
+                break;
+            }
+        }
+        if (chestplateInvSlot < 0) {
+            for (int i = 0; i < 9; i++) {
+                if (isChestplateItem(inv.getItem(i))) {
+                    chestplateInvSlot = i;
+                    break;
+                }
+            }
+        }
+
+        if (chestplateInvSlot < 0) {
+            return;
+        }
+
+        int syncId = player.inventoryMenu.containerId;
+        int sourceContainerSlot = (chestplateInvSlot < 9) ? (36 + chestplateInvSlot) : chestplateInvSlot;
+        int armorChestContainerSlot = 6;
+
+        client.gameMode.handleInventoryMouseClick(syncId, sourceContainerSlot, 0, ClickType.PICKUP, player);
+        client.gameMode.handleInventoryMouseClick(syncId, armorChestContainerSlot, 0, ClickType.PICKUP, player);
+        if (!player.inventoryMenu.getCarried().isEmpty()) {
+            client.gameMode.handleInventoryMouseClick(syncId, sourceContainerSlot, 0, ClickType.PICKUP, player);
+        }
+
+        player.sendOverlayMessage(Component.literal("§b[自动护甲] §a落地已自动换回胸甲"));
+    }
+
+    private boolean isActiveElytraPreset() {
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+        if (cfg.enabled1 && isPresetElytraMode(cfg.name1)) return true;
+        if (cfg.enabled2 && isPresetElytraMode(cfg.name2)) return true;
+        if (cfg.enabled3 && isPresetElytraMode(cfg.name3)) return true;
+        return false;
+    }
+
+    private boolean isPresetElytraMode(String presetName) {
+        if (presetName == null) return false;
+        String lower = presetName.toLowerCase();
+        return lower.contains("elytra") || lower.contains("鞘翅") || lower.contains("护甲");
+    }
+
     private boolean autoEquipForCombatPreset(Minecraft client, int presetIndex) {
         LocalPlayer player = client.player;
         if (player == null || client.gameMode == null || client.screen != null) return false;
@@ -224,7 +314,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         String lowerName = presetName == null ? "" : presetName.toLowerCase();
         boolean swappedAny = false;
 
-        boolean isElytraMode = lowerName.contains("elytra") || lowerName.contains("鞘翅") || lowerName.contains("护甲");
+        boolean isElytraMode = isPresetElytraMode(presetName);
         boolean wantSpearInA = lowerName.contains("spear") || lowerName.contains("矛") || presetIndex == 1;
         boolean wantMaceInB = lowerName.contains("mace") || lowerName.contains("锤") || presetIndex == 1 || presetIndex == 2;
         boolean wantWindInB = lowerName.contains("wind") || lowerName.contains("风");
@@ -269,10 +359,8 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     /**
-     * 开启 Mode 4（瞬爆矿车）时：
-     * - 3号格（索引2）：强制从背包调出弓（直接顶替原本的鞘翅/护甲等）
-     * - 6号格（索引5，或配置的 railSlot4）：强制从背包调出铁轨
-     * - 7号格（索引6，或配置的 tntCartSlot4）：强制从背包调出 TNT 矿车
+     * 开启 Mode 4（瞬爆矿车）时，完全读取你在 Mod Menu 里设置的 bowSlot4 / railSlot4 / tntCartSlot4，
+     * 只要设为 1~9，就直接从主背包调出对应装备并强制与该快捷栏格位互换。
      */
     private boolean autoEquipForInstaCart(Minecraft client) {
         LocalPlayer player = client.player;
@@ -281,30 +369,27 @@ public class AttributeSwapMod implements ClientModInitializer {
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
         boolean swappedAny = false;
 
-        // 3号格放弓（索引 2）
-        int targetBowSlot = 2;
-        if (forceSwapIntoHotbar(client, targetBowSlot, s -> s.is(Items.BOW))) {
-            swappedAny = true;
+        if (cfg.bowSlot4 >= 1 && cfg.bowSlot4 <= 9) {
+            if (forceSwapIntoHotbar(client, cfg.bowSlot4 - 1, s -> s.is(Items.BOW))) {
+                swappedAny = true;
+            }
         }
 
-        // 6号格放铁轨（默认索引 5，若你在配置里改了 railSlot4 则跟随配置）
-        int targetRailSlot = (cfg.railSlot4 >= 1 && cfg.railSlot4 <= 9) ? cfg.railSlot4 - 1 : 5;
-        if (forceSwapIntoHotbar(client, targetRailSlot, this::isRailItem)) {
-            swappedAny = true;
+        if (cfg.railSlot4 >= 1 && cfg.railSlot4 <= 9) {
+            if (forceSwapIntoHotbar(client, cfg.railSlot4 - 1, this::isRailItem)) {
+                swappedAny = true;
+            }
         }
 
-        // 7号格放 TNT 矿车（默认索引 6，若你在配置里改了 tntCartSlot4 则跟随配置）
-        int targetCartSlot = (cfg.tntCartSlot4 >= 1 && cfg.tntCartSlot4 <= 9) ? cfg.tntCartSlot4 - 1 : 6;
-        if (forceSwapIntoHotbar(client, targetCartSlot, s -> s.is(Items.TNT_MINECART))) {
-            swappedAny = true;
+        if (cfg.tntCartSlot4 >= 1 && cfg.tntCartSlot4 <= 9) {
+            if (forceSwapIntoHotbar(client, cfg.tntCartSlot4 - 1, s -> s.is(Items.TNT_MINECART))) {
+                swappedAny = true;
+            }
         }
 
         return swappedAny;
     }
 
-    /**
-     * 无条件强制把主背包（9~35格）里的目标装备，与快捷栏指定格位（0~8格）的物品直接互换位置。
-     */
     private boolean forceSwapIntoHotbar(Minecraft client, int targetHotbarSlot, Predicate<ItemStack> matcher) {
         LocalPlayer player = client.player;
         if (player == null || client.gameMode == null || targetHotbarSlot < 0 || targetHotbarSlot >= 9) {
@@ -338,11 +423,14 @@ public class AttributeSwapMod implements ClientModInitializer {
         return true;
     }
 
-    private boolean isElytraOrChestplate(ItemStack stack) {
+    private boolean isChestplateItem(ItemStack stack) {
         if (stack.isEmpty()) return false;
-        if (stack.is(Items.ELYTRA)) return true;
         Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
         return id != null && id.getPath().endsWith("_chestplate");
+    }
+
+    private boolean isElytraOrChestplate(ItemStack stack) {
+        return stack.is(Items.ELYTRA) || isChestplateItem(stack);
     }
 
     private boolean isSwordOrAxe(ItemStack stack) {
@@ -457,9 +545,8 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     private int findRailSlot(Player player) {
         int configured = AttributeSwapConfig.INSTANCE.railSlot4;
-        int preferred = (configured >= 1 && configured <= 9) ? configured - 1 : 5;
-        if (isRailItem(player.getInventory().getItem(preferred))) {
-            return preferred;
+        if (configured >= 1 && configured <= 9 && isRailItem(player.getInventory().getItem(configured - 1))) {
+            return configured - 1;
         }
         for (int i = 0; i < 9; i++) {
             if (isRailItem(player.getInventory().getItem(i))) return i;
@@ -469,9 +556,8 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     private int findTntMinecartSlot(Player player) {
         int configured = AttributeSwapConfig.INSTANCE.tntCartSlot4;
-        int preferred = (configured >= 1 && configured <= 9) ? configured - 1 : 6;
-        if (player.getInventory().getItem(preferred).is(Items.TNT_MINECART)) {
-            return preferred;
+        if (configured >= 1 && configured <= 9 && player.getInventory().getItem(configured - 1).is(Items.TNT_MINECART)) {
+            return configured - 1;
         }
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getItem(i).is(Items.TNT_MINECART)) return i;
