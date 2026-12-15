@@ -8,6 +8,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -18,7 +19,6 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
-import org.lwjgl.glfw.GLFW;
 
 public class AttributeSwapMod implements ClientModInitializer {
     private static KeyMapping toggleKey1;
@@ -27,7 +27,7 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     // Auto TNT Minecart 独立触发按键（默认 V 键）
     private static KeyMapping autoTntCartKey;
-    // 新增：火焰弓射箭自动放铁轨+TNT矿车开关（默认 B 键）
+    // 火焰弓射箭自动放铁轨+TNT矿车开关（默认 B 键）
     private static KeyMapping bowAutoTntToggleKey;
     private static boolean bowAutoTntEnabled = false;
 
@@ -87,18 +87,19 @@ public class AttributeSwapMod implements ClientModInitializer {
                 category
         ));
 
+        // 使用 Minecraft 自带的 InputConstants.KEY_V，无需引入 org.lwjgl.glfw.GLFW
         autoTntCartKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.attributeswap.autotntcart",
                 InputConstants.Type.KEYBOARD,
-                GLFW.GLFW_KEY_V,
+                InputConstants.KEY_V,
                 category
         ));
 
-        // 注册火焰弓自动矿车开关热键（默认 B 键）
+        // 使用 Minecraft 自带的 InputConstants.KEY_B
         bowAutoTntToggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.attributeswap.bowtnttoggle",
                 InputConstants.Type.KEYBOARD,
-                GLFW.GLFW_KEY_B,
+                InputConstants.KEY_B,
                 category
         ));
 
@@ -246,12 +247,8 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     // ==================== 火焰弓射箭自动瞬爆矿车 + 手动 Auto TNT Minecart ====================
 
-    /**
-     * 监测玩家使用弓（Bow）拉弓并松开射箭的瞬间：
-     * 松开右键的同一 Tick，原版已经把火焰箭发射出去了，此时立刻接管放铁轨 + 放 TNT 矿车！
-     */
     private void checkBowReleaseTrigger(Minecraft client) {
-        Player player = client.player;
+        LocalPlayer player = client.player;
         if (player == null) return;
 
         if (!bowAutoTntEnabled) {
@@ -265,7 +262,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             wasDrawingBow = true;
             bowDrawTicks++;
         } else {
-            // 上一 Tick 还在拉弓，这一 Tick 停止使用（且拉弓超过 3 Tick 确认已射出箭）
             if (wasDrawingBow && bowDrawTicks >= 3 && tntCartStage == 0) {
                 startAutoTntMinecart(client, true);
             }
@@ -274,12 +270,8 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
     }
 
-    /**
-     * @param fromBow true = 由火焰弓射箭触发（放完铁轨和矿车直接切回弓，矿车会被火焰箭直接引爆）；
-     *                false = 由 V 键手动触发（放完铁轨和矿车后还会自动用打火石/火焰弹点火）。
-     */
     private void startAutoTntMinecart(Minecraft client, boolean fromBow) {
-        Player player = client.player;
+        LocalPlayer player = client.player;
         if (player == null || client.gameMode == null) return;
 
         if (!(client.hitResult instanceof BlockHitResult blockHit) || client.hitResult.getType() != HitResult.Type.BLOCK) {
@@ -297,19 +289,18 @@ public class AttributeSwapMod implements ClientModInitializer {
 
         tntOriginalSlot = player.getInventory().getSelectedSlot();
 
-        // 第 0 步：切到铁轨并立即放置
+        // 第 0 步：切到铁轨并立即放置（使用 LocalPlayer 类型的 player）
         SlotSwapper.swapWithHotbar(railSlot);
         client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
-        player.swing(InteractionHand.MAIN_HAND);
+        player.swing(InteractionHand.MAIN_HAND, true);
 
-        // 火焰弓触发进入阶段 3（放完矿车就完成），手动触发进入阶段 1（放完矿车继续点火）
         tntCartStage = fromBow ? 3 : 1;
     }
 
     private void tickAutoTntMinecart(Minecraft client) {
         if (tntCartStage == 0) return;
 
-        Player player = client.player;
+        LocalPlayer player = client.player;
         if (player == null || client.gameMode == null) {
             tntCartStage = 0;
             tntOriginalSlot = -1;
@@ -322,10 +313,9 @@ public class AttributeSwapMod implements ClientModInitializer {
             if (tntCartSlot >= 0 && client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
                 SlotSwapper.swapWithHotbar(tntCartSlot);
                 client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
-                player.swing(InteractionHand.MAIN_HAND);
+                player.swing(InteractionHand.MAIN_HAND, true);
 
                 if (fromBow) {
-                    // 火焰箭已射出，矿车放下即瞬爆，直接切回原来的弓/武器结束！
                     if (tntOriginalSlot >= 0 && tntOriginalSlot < 9) {
                         SlotSwapper.swapWithHotbar(tntOriginalSlot);
                     }
@@ -346,7 +336,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             if (igniterSlot >= 0 && client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
                 SlotSwapper.swapWithHotbar(igniterSlot);
                 client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
-                player.swing(InteractionHand.MAIN_HAND);
+                player.swing(InteractionHand.MAIN_HAND, true);
             }
 
             if (tntOriginalSlot >= 0 && tntOriginalSlot < 9) {
