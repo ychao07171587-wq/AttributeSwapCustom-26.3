@@ -113,6 +113,37 @@ public class ModMenuIntegration implements ModMenuApi {
                     .setSaveConsumer(val -> cfg.secondarySlot3 = val)
                     .build());
 
+            // ===== 预设 4（Mode 4 · 火焰弓瞬爆矿车）=====
+            general.addEntry(eb.startStrField(Component.literal("【预设 4】自定义名称"), cfg.name4)
+                    .setDefaultValue("Mode 4 火焰弓矿车")
+                    .setSaveConsumer(val -> cfg.name4 = val)
+                    .build());
+
+            general.addEntry(eb.startBooleanToggle(Component.literal("【预设 4】开启状态"), cfg.enabled4)
+                    .setDefaultValue(false)
+                    .setSaveConsumer(val -> cfg.enabled4 = val)
+                    .build());
+
+            general.addEntry(eb.startKeyCodeField(
+                            Component.literal("【预设 4】独立开关热键"),
+                            InputConstants.Type.KEYBOARD.getOrCreate(cfg.key4))
+                    .setDefaultValue(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_NUMPAD4))
+                    .setKeySaveConsumer(key -> {
+                        cfg.key4 = key.getValue();
+                        AttributeSwapMod.syncKeyMappingsFromConfig();
+                    })
+                    .build());
+
+            general.addEntry(eb.startIntSlider(Component.literal("【预设 4】铁轨栏位 (0=自动查找, 1-9)"), cfg.railSlot4, 0, 9)
+                    .setDefaultValue(0)
+                    .setSaveConsumer(val -> cfg.railSlot4 = val)
+                    .build());
+
+            general.addEntry(eb.startIntSlider(Component.literal("【预设 4】TNT矿车栏位 (0=自动查找, 1-9)"), cfg.tntCartSlot4, 0, 9)
+                    .setDefaultValue(0)
+                    .setSaveConsumer(val -> cfg.tntCartSlot4 = val)
+                    .build());
+
             builder.setSavingRunnable(() -> {
                 AttributeSwapConfig.save();
                 AttributeSwapMod.sendEnabledState();
