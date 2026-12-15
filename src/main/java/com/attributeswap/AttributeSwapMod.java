@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
@@ -21,6 +22,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 
 public class AttributeSwapMod implements ClientModInitializer {
     private static KeyMapping toggleKey1;
@@ -40,8 +42,11 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static boolean pendingWindChargeUse = false;
     private static final int DOUBLE_CLICK_WINDOW_TICKS = 12;
 
+    // Insta-Carting 状态机：
+    // 0=空闲, 1=火焰箭已射出等待1Tick放铁轨+矿车, 2=手动V键等待点火
     private static int tntCartStage = 0;
     private static int tntOriginalSlot = -1;
+    private static BlockHitResult savedBowBlockHit = null;
     private static boolean wasHoldingBowUse = false;
     private static int bowHoldTicks = 0;
 
@@ -120,7 +125,9 @@ public class AttributeSwapMod implements ClientModInitializer {
 
             while (autoTntCartKey.consumeClick()) {
                 if (client.player != null && client.mouseHandler.isMouseGrabbed() && tntCartStage == 0) {
-                    startAutoTntMinecart(client, false);
+                    if (client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
+                        placeRailAndTntCart(client, blockHit, false);
+                    }
                 }
             }
 
@@ -130,6 +137,7 @@ public class AttributeSwapMod implements ClientModInitializer {
                 pendingWindChargeUse = false;
                 tntCartStage = 0;
                 tntOriginalSlot = -1;
+                savedBowBlockHit = null;
                 wasHoldingBowUse = false;
                 bowHoldTicks = 0;
                 return;
@@ -203,48 +211,17 @@ public class AttributeSwapMod implements ClientModInitializer {
             wasHoldingBowUse = true;
             bowHoldTicks++;
         } else {
-            if (wasHoldingBowUse && bowHoldTicks >= 4 && tntCartStage == 0) {
-                startAutoTntMinecart(client, true);
+            // 只要按住右键拉弓 >= 2 Tick（轻点射箭即可触发）后松开，进入 Insta-Carting 第 1 阶段
+            if (wasHoldingBowUse && bowHoldTicks >= 2 && tntCartStage == 0) {
+                if (client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
+                    savedBowBlockHit = blockHit;
+                    tntCartStage = 1; // 等 1 Tick 让火焰箭先飞出，下一 Tick 立刻在箭前方放铁轨+矿车！
+                } else {
+                    player.sendOverlayMessage(Component.literal("§c[Insta-Cart] 准星需指着 4.5 格内的方块！"));
+                }
             }
             wasHoldingBowUse = false;
             bowHoldTicks = 0;
-        }
-    }
-
-    private void startAutoTntMinecart(Minecraft client, boolean fromBow) {
-        LocalPlayer player = client.player;
-        if (player == null || client.gameMode == null) return;
-        if (!(client.hitResult instanceof BlockHitResult blockHit) || client.hitResult.getType() != HitResult.Type.BLOCK) {
-            player.sendOverlayMessage(Component.literal("§c[Mode 4] 准星未指着方块或超过 4.5 格！"));
-            return;
-        }
-        int railSlot = findRailSlot(player);
-        int tntCartSlot = findTntMinecartSlot(player);
-        if (railSlot < 0 || tntCartSlot < 0) {
-            player.sendOverlayMessage(Component.literal("§c[Mode 4] 快捷栏缺少铁轨或 TNT 矿车！"));
-            return;
-        }
-        tntOriginalSlot = player.getInventory().getSelectedSlot();
-
-        syncSlotToServer(client, railSlot);
-        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
-
-        BlockHitResult railHit = new BlockHitResult(
-                blockHit.getLocation().add(0, 0.125, 0),
-                Direction.UP,
-                blockHit.getBlockPos().relative(blockHit.getDirection()),
-                false
-        );
-        syncSlotToServer(client, tntCartSlot);
-        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, railHit);
-
-        if (fromBow) {
-            syncSlotToServer(client, tntOriginalSlot);
-            tntCartStage = 0;
-            tntOriginalSlot = -1;
-            player.sendOverlayMessage(Component.literal("§a[Mode 4] 已触发瞬爆矿车！"));
-        } else {
-            tntCartStage = 2;
         }
     }
 
@@ -254,9 +231,19 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (player == null || client.gameMode == null) {
             tntCartStage = 0;
             tntOriginalSlot = -1;
+            savedBowBlockHit = null;
             return;
         }
-        if (tntCartStage == 2) {
+
+        if (tntCartStage == 1) {
+            // 火焰箭已飞出 1 Tick，现在立刻在准星方块上放铁轨 + 矿车迎击火焰箭！
+            BlockHitResult targetHit = savedBowBlockHit;
+            savedBowBlockHit = null;
+            tntCartStage = 0;
+            if (targetHit != null) {
+                placeRailAndTntCart(client, targetHit, true);
+            }
+        } else if (tntCartStage == 2) {
             int igniterSlot = findIgniterSlot(player);
             if (igniterSlot >= 0 && client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
                 syncSlotToServer(client, igniterSlot);
@@ -268,11 +255,46 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
     }
 
+    private void placeRailAndTntCart(Minecraft client, BlockHitResult blockHit, boolean fromBow) {
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null) return;
+
+        int railSlot = findRailSlot(player);
+        int tntCartSlot = findTntMinecartSlot(player);
+        if (railSlot < 0 || tntCartSlot < 0) {
+            player.sendOverlayMessage(Component.literal("§c[Insta-Cart] 快捷栏缺少铁轨或 TNT 矿车！"));
+            return;
+        }
+
+        tntOriginalSlot = player.getInventory().getSelectedSlot();
+
+        // 1. 切到铁轨并放在目标方块表面
+        syncSlotToServer(client, railSlot);
+        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
+
+        // 2. 精确计算铁轨所在方块的正中心坐标，把 TNT 矿车 100% 放在铁轨上！
+        BlockPos railPos = blockHit.getBlockPos().relative(blockHit.getDirection());
+        BlockHitResult railCenterHit = new BlockHitResult(
+                Vec3.atCenterOf(railPos),
+                Direction.UP,
+                railPos,
+                false
+        );
+        syncSlotToServer(client, tntCartSlot);
+        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, railCenterHit);
+
+        if (fromBow) {
+            syncSlotToServer(client, tntOriginalSlot);
+            tntOriginalSlot = -1;
+            player.sendOverlayMessage(Component.literal("§a[Insta-Cart] 铁轨 + TNT矿车已迎击火焰箭！"));
+        } else {
+            tntCartStage = 2;
+        }
+    }
+
     private int findRailSlot(Player player) {
         int configured = AttributeSwapConfig.INSTANCE.railSlot4;
-        if (configured >= 1 && configured <= 9) {
-            return configured - 1;
-        }
+        if (configured >= 1 && configured <= 9) return configured - 1;
         for (int i = 0; i < 9; i++) {
             ItemStack stack = player.getInventory().getItem(i);
             if (stack.is(Items.RAIL) || stack.is(Items.POWERED_RAIL)
@@ -283,9 +305,7 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     private int findTntMinecartSlot(Player player) {
         int configured = AttributeSwapConfig.INSTANCE.tntCartSlot4;
-        if (configured >= 1 && configured <= 9) {
-            return configured - 1;
-        }
+        if (configured >= 1 && configured <= 9) return configured - 1;
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getItem(i).is(Items.TNT_MINECART)) return i;
         }
@@ -395,9 +415,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private void onPresetToggled(Minecraft client, String presetName, boolean enabled, boolean exclusiveGroup) {
-        if (exclusiveGroup) {
-            resetCombo();
-        }
+        if (exclusiveGroup) resetCombo();
         AttributeSwapConfig.save();
         sendEnabledState();
         if (client.player != null) {
