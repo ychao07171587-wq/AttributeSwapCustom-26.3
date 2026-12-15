@@ -1,33 +1,35 @@
 {
-	"schemaVersion": 1,
-	"id": "attributeswap",
-	"version": "1.0.0",
-	"name": "AttributeSwap",
-	"description": "Swaps hotbar slots on attack with 3 configurable presets and hotkeys.",
-	"authors": [
-		"Custom"
-	],
-	"license": "MIT",
-	"environment": "*",
-	"entrypoints": {
-		"main": [
-			"com.attributeswap.AttributeSwapServerMod"
-		],
-		"client": [
-			"com.attributeswap.AttributeSwapMod"
-		],
-		"modmenu": [
-			"com.attributeswap.ModMenuIntegration"
-		]
-	},
-	"depends": {
-		"fabricloader": ">=0.16.0",
-		"minecraft": "~26.3",
-		"java": ">=21",
-		"fabric-api": "*"
-	},
-	"suggests": {
-		"modmenu": "*",
-		"cloth-config": "*"
-	}
+  "schemaVersion": 1,
+  "id": "attributeswap",
+  "version": "${version}",
+  "name": "AttributeSwap Custom",
+  "description": "Custom AttributeSwap mod with combat presets, auto-equip/restore, insta-cart, emergency supply alerts, and dynamic target health bar HUD.",
+  "authors": [
+    "ychao07171587-wq"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "client": [
+      "com.attributeswap.AttributeSwapMod"
+    ],
+    "main": [
+      "com.attributeswap.AttributeSwapServerMod"
+    ],
+    "modmenu": [
+      "com.attributeswap.ModMenuIntegration"
+    ]
+  },
+  "mixins": [
+    "attributeswap.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "*",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "suggests": {
+    "modmenu": "*"
+  }
 }
