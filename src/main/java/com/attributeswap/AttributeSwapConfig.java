@@ -47,10 +47,17 @@ public class AttributeSwapConfig {
     public String name4 = "Mode 4 火焰弓矿车";
     public boolean enabled4 = false;
     public int key4 = InputConstants.KEY_NUMPAD4;
-    // 0 表示仅搜索快捷栏不覆盖；1-9 表示开启 Mode 4 时自动从背包调入指定快捷栏位
     public int bowSlot4 = 3;
     public int railSlot4 = 6;
     public int tntCartSlot4 = 7;
+
+    // ===== 智能应急补给与低耐久/残血预警设置 =====
+    public boolean emergencyAlertEnabled = true;        // 开启屏幕中央上方低耐久/残血预警
+    public int emergencyKey = InputConstants.KEY_Q;     // 单击触发切食物/经验瓶的热键（默认 Q）
+    public int supplyHotbarSlot = 9;                    // 从背包调取食物/经验瓶时占用的快捷栏位 (1-9，0=当前手持格)
+    public int lowDurabilityPercent = 5;                // 装备耐久低于此百分比发出预警（默认 5%）
+    public int healthyDurabilityPercent = 65;           // 丢经验瓶修到多少百分比自动切回武器（默认 65%，推荐 50-75%）
+    public float lowHealthHearts = 4.0f;                // 低于多少颗心发出残血警报并优先切金苹果/金胡萝卜（默认 4 颗心）
 
     public static void load() {
         if (CONFIG_FILE.exists()) {
@@ -63,6 +70,18 @@ public class AttributeSwapConfig {
                     }
                     if (INSTANCE.key4 == 0) {
                         INSTANCE.key4 = InputConstants.KEY_NUMPAD4;
+                    }
+                    if (INSTANCE.emergencyKey == 0) {
+                        INSTANCE.emergencyKey = InputConstants.KEY_Q;
+                    }
+                    if (INSTANCE.lowDurabilityPercent <= 0) {
+                        INSTANCE.lowDurabilityPercent = 5;
+                    }
+                    if (INSTANCE.healthyDurabilityPercent <= 0) {
+                        INSTANCE.healthyDurabilityPercent = 65;
+                    }
+                    if (INSTANCE.lowHealthHearts <= 0) {
+                        INSTANCE.lowHealthHearts = 4.0f;
                     }
                 }
             } catch (Exception e) {
