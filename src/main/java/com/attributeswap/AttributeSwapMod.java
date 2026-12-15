@@ -37,6 +37,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static KeyMapping toggleKey3;
     private static KeyMapping toggleKey4;
     private static KeyMapping autoTntCartKey;
+    private static KeyMapping emergencySupplyKey;
 
     private static int comboStage = 0;
     private static int stageTimer = 0;
@@ -58,6 +59,13 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     private static boolean wasFallFlying = false;
     private static boolean pendingChestplateRestoreOnLand = false;
+
+    // ===== 智能应急补给状态（0=未激活, 1=正在回血吃食物, 2=正在丢经验瓶修装备） =====
+    private static int supplyMode = 0;
+    private static int supplyOriginalHotbarSlot = -1;
+    private static int supplyTargetHotbarSlot = -1;
+    private static int supplySwappedBackpackSlot = -1;
+    private static int alertCooldownTicks = 0;
 
     private static Method cachedContainerClickMethod = null;
 
@@ -85,10 +93,14 @@ public class AttributeSwapMod implements ClientModInitializer {
         autoTntCartKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.attributeswap.autotntcart", InputConstants.Type.KEYBOARD, InputConstants.KEY_V, category
         ));
+        emergencySupplyKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.attributeswap.emergencysupply", InputConstants.Type.KEYBOARD, cfg.emergencyKey, category
+        ));
 
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
             syncKeyMappingsFromConfig();
             sendEnabledState();
+            resetEmergencySupplyState();
         });
 
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
@@ -158,9 +170,16 @@ public class AttributeSwapMod implements ClientModInitializer {
                 }
             }
 
+            while (emergencySupplyKey.consumeClick()) {
+                if (client.player != null && client.mouseHandler.isMouseGrabbed()) {
+                    onEmergencySupplyKeyPressed(client);
+                }
+            }
+
             if (client.player == null) {
                 resetCombo();
                 resetTntCartState();
+                resetEmergencySupplyState();
                 pearlDoubleClickTimer = 0;
                 pendingWindChargeUse = false;
                 wasHoldingBowUse = false;
@@ -170,6 +189,7 @@ public class AttributeSwapMod implements ClientModInitializer {
                 return;
             }
 
+            tickEmergencyAlertAndSupply(client);
             checkAutoChestplateOnGround(client);
             checkBowReleaseTrigger(client);
             tickNaturalReturn(client);
@@ -216,6 +236,310 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         });
     }
+
+    // =========================================================================
+    //  智能低耐久 / 残血预警（仅屏幕中央上方提醒） + 单击热键切食物/经验瓶与自动还原
+    // =========================================================================
+
+    private void tickEmergencyAlertAndSupply(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null) return;
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+
+        // 1. 如果当前正处于应急补给模式（吃食物或丢经验瓶），持续监测是否已完成恢复或用完材料
+        if (supplyMode == 1) {
+            // 食物回血模式：血量回满（>= 96% 最大生命值）或身上已无目标食物时，自动归位
+            boolean healthFull = player.getHealth() >= player.getMaxHealth() - 0.5f;
+            boolean hasAnyFoodLeft = hasAnyEmergencyFood(player);
+            if (healthFull || !hasAnyFoodLeft) {
+                restoreAfterEmergencySupply(client, healthFull ? "§a血量已回满，已自动切回原装备" : "§e食物已用完，已自动切回原装备");
+            }
+            return;
+        } else if (supplyMode == 2) {
+            // 经验瓶修甲模式：所有装备均已恢复到健康耐久比例（默认 65%）或经验瓶全部用完时，自动归位
+            boolean armorHealthy = areAllEquipmentsAbovePercent(player, cfg.healthyDurabilityPercent);
+            boolean hasXpLeft = hasAnyItem(player, s -> s.is(Items.EXPERIENCE_BOTTLE));
+            if (armorHealthy || !hasXpLeft) {
+                restoreAfterEmergencySupply(client,
+                        armorHealthy
+                                ? "§a装备耐久已恢复至 " + cfg.healthyDurabilityPercent + "%+，已自动切回原装备"
+                                : "§e经验瓶已用完，已自动切回原装备");
+            }
+            return;
+        }
+
+        // 2. 未触发补给时，仅做屏幕中央上方（Overlay）警报提示，绝不主动切手
+        if (!cfg.emergencyAlertEnabled) return;
+
+        if (alertCooldownTicks > 0) {
+            alertCooldownTicks--;
+            return;
+        }
+
+        String keyName = InputConstants.Type.KEYBOARD.getOrCreate(cfg.emergencyKey).getDisplayName().getString().toUpperCase();
+        boolean isLowHealth = player.getHealth() <= cfg.lowHealthHearts * 2.0f;
+        LowDurabilityInfo lowGear = findLowestDurabilityGear(player, cfg.lowDurabilityPercent);
+
+        if (isLowHealth && lowGear != null) {
+            float hearts = player.getHealth() / 2.0f;
+            player.sendOverlayMessage(Component.literal(
+                    String.format("§c§l⚠ 残血(%.1f心) + %s 仅剩 %d%%！§e单击 [%s] 优先切食物回血",
+                            hearts, lowGear.name, lowGear.percent, keyName)
+            ));
+            alertCooldownTicks = 18;
+        } else if (isLowHealth) {
+            float hearts = player.getHealth() / 2.0f;
+            player.sendOverlayMessage(Component.literal(
+                    String.format("§c§l⚠ 生命值过低 (%.1f 颗心)！§e单击 [%s] 切换食物回血", hearts, keyName)
+            ));
+            alertCooldownTicks = 18;
+        } else if (lowGear != null) {
+            player.sendOverlayMessage(Component.literal(
+                    String.format("§c§l⚠ 装备快爆了: %s 仅剩 %d%% 耐久！§e单击 [%s] 切换经验瓶修补",
+                            lowGear.name, lowGear.percent, keyName)
+            ));
+            alertCooldownTicks = 18;
+        }
+    }
+
+    private void onEmergencySupplyKeyPressed(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null) return;
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+
+        // 如果已经在补给模式中再次按下热键，手动提前取消并还原原物品
+        if (supplyMode != 0) {
+            restoreAfterEmergencySupply(client, "§e已手动取消补给，切回原装备");
+            return;
+        }
+
+        boolean isLowHealth = player.getHealth() <= cfg.lowHealthHearts * 2.0f;
+        boolean needHealth = isLowHealth || player.getHealth() < player.getMaxHealth() - 1.0f;
+        LowDurabilityInfo lowGear = findLowestDurabilityGear(player, cfg.lowDurabilityPercent);
+        boolean needRepair = lowGear != null || !areAllEquipmentsAbovePercent(player, cfg.healthyDurabilityPercent);
+
+        // 最高优先级：同时缺血和低耐久，或者处于残血状态 -> 优先切换食物（金苹果 > 金胡萝卜）
+        if (isLowHealth || (needHealth && hasAnyEmergencyFood(player) && lowGear == null)) {
+            if (activateSupplyItem(client, 1, "食物")) {
+                return;
+            }
+        }
+
+        // 第二优先级：护甲/装备耐久低 -> 切换经验瓶
+        if (needRepair) {
+            if (activateSupplyItem(client, 2, "经验瓶")) {
+                return;
+            }
+        }
+
+        // 兜底：如果血不满但没低耐久，也允许按热键快速切食物
+        if (needHealth && activateSupplyItem(client, 1, "食物")) {
+            return;
+        }
+
+        player.sendOverlayMessage(Component.literal("§7[应急补给] 当前状态健康或背包无可用补给品"));
+    }
+
+    /**
+     * 激活补给物品：
+     * - 食物模式 (mode=1) 严格按优先级查找：附魔金苹果 -> 普通金苹果 -> 金胡萝卜
+     * - 经验瓶模式 (mode=2) 查找：经验瓶 (Experience Bottle)
+     * 优先在快捷栏 1-9 直接选中（不动背包）；若快捷栏没有，则从背包换入目标热键格并切过去。
+     */
+    private boolean activateSupplyItem(Minecraft client, int targetMode, String label) {
+        LocalPlayer player = client.player;
+        if (player == null) return false;
+        Inventory inv = player.getInventory();
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+
+        int foundHotbarSlot = -1;
+        int foundBackpackSlot = -1;
+
+        if (targetMode == 1) {
+            // 食物优先级 1：附魔金苹果 / 普通金苹果
+            foundHotbarSlot = findInHotbar(inv, s -> s.is(Items.ENCHANTED_GOLDEN_APPLE) || s.is(Items.GOLDEN_APPLE));
+            if (foundHotbarSlot < 0) {
+                foundBackpackSlot = findInBackpack(inv, s -> s.is(Items.ENCHANTED_GOLDEN_APPLE) || s.is(Items.GOLDEN_APPLE));
+            }
+            // 食物优先级 2：金胡萝卜
+            if (foundHotbarSlot < 0 && foundBackpackSlot < 0) {
+                foundHotbarSlot = findInHotbar(inv, s -> s.is(Items.GOLDEN_CARROT));
+                if (foundHotbarSlot < 0) {
+                    foundBackpackSlot = findInBackpack(inv, s -> s.is(Items.GOLDEN_CARROT));
+                }
+            }
+        } else {
+            // 经验瓶
+            foundHotbarSlot = findInHotbar(inv, s -> s.is(Items.EXPERIENCE_BOTTLE));
+            if (foundHotbarSlot < 0) {
+                foundBackpackSlot = findInBackpack(inv, s -> s.is(Items.EXPERIENCE_BOTTLE));
+            }
+        }
+
+        if (foundHotbarSlot < 0 && foundBackpackSlot < 0) {
+            return false;
+        }
+
+        resetCombo();
+        supplyOriginalHotbarSlot = inv.getSelectedSlot();
+        supplyMode = targetMode;
+
+        if (foundHotbarSlot >= 0) {
+            // 快捷栏 1-9 已经有该物品，直接切换过去，不交换背包
+            supplyTargetHotbarSlot = foundHotbarSlot;
+            supplySwappedBackpackSlot = -1;
+            syncSlotToServer(client, foundHotbarSlot);
+            String itemName = inv.getItem(foundHotbarSlot).getHoverName().getString();
+            player.sendOverlayMessage(Component.literal("§a[应急补给] §f已直接切至快捷栏 " + (foundHotbarSlot + 1) + " 格: §e" + itemName));
+            return true;
+        }
+
+        // 快捷栏没有，从背包换入目标热键栏位
+        int targetSlot = (cfg.supplyHotbarSlot >= 1 && cfg.supplyHotbarSlot <= 9)
+                ? (cfg.supplyHotbarSlot - 1)
+                : supplyOriginalHotbarSlot;
+
+        swapBackpackAndHotbarSlot(client, foundBackpackSlot, targetSlot);
+        supplyTargetHotbarSlot = targetSlot;
+        supplySwappedBackpackSlot = foundBackpackSlot;
+        syncSlotToServer(client, targetSlot);
+
+        String itemName = inv.getItem(targetSlot).getHoverName().getString();
+        player.sendOverlayMessage(Component.literal("§a[应急补给] §f已从背包调取 §e" + itemName + " §f至第 " + (targetSlot + 1) + " 格（完成后自动归位）"));
+        return true;
+    }
+
+    private void restoreAfterEmergencySupply(Minecraft client, String tipMessage) {
+        LocalPlayer player = client.player;
+        if (player != null) {
+            // 如果之前是从背包置换过来的，把热键格与原背包格换回原位
+            if (supplySwappedBackpackSlot >= 0 && supplyTargetHotbarSlot >= 0) {
+                swapBackpackAndHotbarSlot(client, supplySwappedBackpackSlot, supplyTargetHotbarSlot);
+            }
+            if (supplyOriginalHotbarSlot >= 0 && supplyOriginalHotbarSlot < 9) {
+                syncSlotToServer(client, supplyOriginalHotbarSlot);
+            }
+            player.sendOverlayMessage(Component.literal(tipMessage));
+        }
+        resetEmergencySupplyState();
+    }
+
+    private static void resetEmergencySupplyState() {
+        supplyMode = 0;
+        supplyOriginalHotbarSlot = -1;
+        supplyTargetHotbarSlot = -1;
+        supplySwappedBackpackSlot = -1;
+    }
+
+    private void swapBackpackAndHotbarSlot(Minecraft client, int backpackSlot, int hotbarSlot) {
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null) return;
+        int syncId = player.inventoryMenu.containerId;
+        int hotbarContainerSlot = 36 + hotbarSlot;
+
+        clickContainerSlot(client, syncId, backpackSlot, 0, ContainerInput.PICKUP);
+        clickContainerSlot(client, syncId, hotbarContainerSlot, 0, ContainerInput.PICKUP);
+        if (!player.inventoryMenu.getCarried().isEmpty()) {
+            clickContainerSlot(client, syncId, backpackSlot, 0, ContainerInput.PICKUP);
+        }
+    }
+
+    private int findInHotbar(Inventory inv, Predicate<ItemStack> matcher) {
+        for (int i = 0; i < 9; i++) {
+            if (matcher.test(inv.getItem(i))) return i;
+        }
+        return -1;
+    }
+
+    private int findInBackpack(Inventory inv, Predicate<ItemStack> matcher) {
+        for (int i = 9; i < 36; i++) {
+            if (matcher.test(inv.getItem(i))) return i;
+        }
+        return -1;
+    }
+
+    private boolean hasAnyItem(LocalPlayer player, Predicate<ItemStack> matcher) {
+        Inventory inv = player.getInventory();
+        for (int i = 0; i < 36; i++) {
+            if (matcher.test(inv.getItem(i))) return true;
+        }
+        return matcher.test(player.getOffhandItem());
+    }
+
+    private boolean hasAnyEmergencyFood(LocalPlayer player) {
+        return hasAnyItem(player, s ->
+                s.is(Items.ENCHANTED_GOLDEN_APPLE) || s.is(Items.GOLDEN_APPLE) || s.is(Items.GOLDEN_CARROT)
+        );
+    }
+
+    private static class LowDurabilityInfo {
+        final String name;
+        final int percent;
+
+        LowDurabilityInfo(String name, int percent) {
+            this.name = name;
+            this.percent = percent;
+        }
+    }
+
+    private LowDurabilityInfo findLowestDurabilityGear(LocalPlayer player, int thresholdPercent) {
+        EquipmentSlot[] slotsToCheck = new EquipmentSlot[]{
+                EquipmentSlot.HEAD,
+                EquipmentSlot.CHEST,
+                EquipmentSlot.LEGS,
+                EquipmentSlot.FEET,
+                EquipmentSlot.MAINHAND,
+                EquipmentSlot.OFFHAND
+        };
+
+        LowDurabilityInfo lowest = null;
+        for (EquipmentSlot slot : slotsToCheck) {
+            ItemStack stack = player.getItemBySlot(slot);
+            if (!stack.isEmpty() && stack.isDamageableItem()) {
+                int max = stack.getMaxDamage();
+                if (max > 0) {
+                    int remaining = max - stack.getDamageValue();
+                    int pct = (int) Math.floor((remaining * 100.0) / max);
+                    if (pct <= thresholdPercent) {
+                        if (lowest == null || pct < lowest.percent) {
+                            lowest = new LowDurabilityInfo(stack.getHoverName().getString(), Math.max(0, pct));
+                        }
+                    }
+                }
+            }
+        }
+        return lowest;
+    }
+
+    private boolean areAllEquipmentsAbovePercent(LocalPlayer player, int healthyPercent) {
+        EquipmentSlot[] slotsToCheck = new EquipmentSlot[]{
+                EquipmentSlot.HEAD,
+                EquipmentSlot.CHEST,
+                EquipmentSlot.LEGS,
+                EquipmentSlot.FEET,
+                EquipmentSlot.MAINHAND,
+                EquipmentSlot.OFFHAND
+        };
+
+        for (EquipmentSlot slot : slotsToCheck) {
+            ItemStack stack = player.getItemBySlot(slot);
+            if (!stack.isEmpty() && stack.isDamageableItem()) {
+                int max = stack.getMaxDamage();
+                if (max > 0) {
+                    int remaining = max - stack.getDamageValue();
+                    int pct = (int) Math.floor((remaining * 100.0) / max);
+                    if (pct < healthyPercent) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    // =========================================================================
+    //  原有容器点击、自动胸甲、连招切装与瞬爆矿车逻辑
+    // =========================================================================
 
     private void clickContainerSlot(Minecraft client, int syncId, int slotId, int button, ContainerInput inputType) {
         MultiPlayerGameMode gm = client.gameMode;
@@ -617,6 +941,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private void tryStartCombo(Minecraft client) {
+        if (supplyMode != 0) return; // 应急吃食物/丢经验瓶期间不触发自动切武器
         Player player = client.player;
         if (player == null) return;
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
@@ -717,6 +1042,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (toggleKey2 != null) toggleKey2.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key2));
         if (toggleKey3 != null) toggleKey3.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key3));
         if (toggleKey4 != null) toggleKey4.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key4));
+        if (emergencySupplyKey != null) emergencySupplyKey.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.emergencyKey));
         KeyMapping.resetMapping();
     }
 
