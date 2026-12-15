@@ -47,9 +47,10 @@ public class AttributeSwapConfig {
     public String name4 = "Mode 4 火焰弓矿车";
     public boolean enabled4 = false;
     public int key4 = InputConstants.KEY_NUMPAD4;
-    // 0 表示自动搜索快捷栏里的铁轨/TNT矿车；1-9 表示优先使用指定快捷栏位
-    public int railSlot4 = 0;
-    public int tntCartSlot4 = 0;
+    // 0 表示仅搜索快捷栏不覆盖；1-9 表示开启 Mode 4 时自动从背包调入指定快捷栏位
+    public int bowSlot4 = 3;
+    public int railSlot4 = 6;
+    public int tntCartSlot4 = 7;
 
     public static void load() {
         if (CONFIG_FILE.exists()) {
