@@ -28,7 +28,7 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     // Auto TNT Minecart 独立触发按键（默认 V 键）
     private static KeyMapping autoTntCartKey;
-    // 火焰弓射箭自动放铁轨+TNT矿车开关（默认 B 键）
+    // Mode 4：火焰弓射箭自动放铁轨+TNT矿车开关（默认小键盘 4 键）
     private static KeyMapping bowAutoTntToggleKey;
     private static boolean bowAutoTntEnabled = false;
 
@@ -91,10 +91,11 @@ public class AttributeSwapMod implements ClientModInitializer {
                 category
         ));
 
+        // Mode 4 开启快捷键已设为小键盘 4（Keypad 4）
         bowAutoTntToggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.attributeswap.bowtnttoggle",
                 InputConstants.Type.KEYBOARD,
-                InputConstants.KEY_B,
+                InputConstants.KEY_NUMPAD4,
                 category
         ));
 
@@ -150,12 +151,12 @@ public class AttributeSwapMod implements ClientModInitializer {
                 onPresetToggled(client, cfg.name3, cfg.enabled3);
             }
 
-            // 切换“火焰弓射箭自动瞬爆矿车”开关
+            // 切换 Mode 4“火焰弓射箭自动瞬爆矿车”开关（小键盘 4）
             while (bowAutoTntToggleKey.consumeClick()) {
                 bowAutoTntEnabled = !bowAutoTntEnabled;
                 if (client.player != null) {
                     client.player.sendOverlayMessage(
-                            Component.literal("§6[火焰弓瞬爆矿车] §f" + (bowAutoTntEnabled ? "§a已开启" : "§c已关闭"))
+                            Component.literal("§6[Mode 4 · 火焰弓瞬爆矿车] §f" + (bowAutoTntEnabled ? "§a已开启" : "§c已关闭"))
                     );
                 }
             }
@@ -380,167 +381,4 @@ public class AttributeSwapMod implements ClientModInitializer {
         boolean holdingPearl = player.getMainHandItem().is(Items.ENDER_PEARL);
 
         if (pearlDoubleClickTimer > 0) {
-            pearlDoubleClickTimer = 0;
-            int windChargeSlot = findWindChargeSlot(player);
-            if (windChargeSlot >= 0) {
-                SlotSwapper.swapWithHotbar(windChargeSlot);
-                pendingWindChargeUse = true;
-            }
-        } else if (holdingPearl) {
-            pearlDoubleClickTimer = DOUBLE_CLICK_WINDOW_TICKS;
-        }
-    }
-
-    private void tryStartCombo(Minecraft client) {
-        Player player = client.player;
-        if (player == null) return;
-
-        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
-        int slotA = -1;
-        int slotB = -1;
-
-        if (cfg.enabled1) {
-            slotA = cfg.primarySlot1 - 1;
-            slotB = cfg.secondarySlot1 - 1;
-        } else if (cfg.enabled2) {
-            slotA = cfg.primarySlot2 - 1;
-            slotB = cfg.secondarySlot2 - 1;
-        } else if (cfg.enabled3) {
-            slotA = cfg.primarySlot3 - 1;
-            slotB = cfg.secondarySlot3 - 1;
-        }
-
-        if (slotA < 0 || slotA >= 9) {
-            return;
-        }
-
-        int currentSlot = player.getInventory().getSelectedSlot();
-        ItemStack currentItem = player.getMainHandItem();
-        ItemStack stackA = player.getInventory().getItem(slotA);
-        ItemStack stackB = (slotB >= 0 && slotB < 9) ? player.getInventory().getItem(slotB) : ItemStack.EMPTY;
-
-        if (currentItem.is(Items.MACE)) {
-            if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) {
-                SlotSwapper.swapWithHotbar(slotB);
-                return;
-            }
-            if (stackA.is(Items.WIND_CHARGE) && currentSlot != slotA) {
-                SlotSwapper.swapWithHotbar(slotA);
-                return;
-            }
-            if (isSpearItem(stackA) && currentSlot != slotA) {
-                int windChargeSlot = findWindChargeSlot(player);
-                if (windChargeSlot >= 0) {
-                    SlotSwapper.swapWithHotbar(windChargeSlot);
-                } else {
-                    SlotSwapper.swapWithHotbar(slotA);
-                }
-                return;
-            }
-            return;
-        }
-
-        if (isSpearItem(stackA) || isSpearItem(stackB)) {
-            int spearSlot = isSpearItem(stackA) ? slotA : slotB;
-            int followUpSlot = (spearSlot == slotA) ? slotB : slotA;
-
-            SlotSwapper.swapWithHotbar(spearSlot);
-
-            if (followUpSlot >= 0 && followUpSlot < 9 && followUpSlot != spearSlot) {
-                attackSlot = spearSlot;
-                returnSlot = followUpSlot;
-                stageTimer = Math.max(1, cfg.attackDelayTicks);
-                comboStage = 3;
-            }
-            return;
-        }
-
-        int targetMaceSlot = slotA;
-        int targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
-
-        if (stackB.is(Items.MACE)) {
-            targetMaceSlot = slotB;
-            targetReturnSlot = slotA;
-        } else if (stackA.is(Items.MACE)) {
-            targetMaceSlot = slotA;
-            targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
-        }
-
-        while (client.options.keyAttack.consumeClick()) {
-        }
-
-        SlotSwapper.swapWithHotbar(targetMaceSlot);
-
-        int delay = Math.max(1, cfg.attackDelayTicks);
-        attackSlot = targetMaceSlot;
-        returnSlot = targetReturnSlot;
-        stageTimer = delay;
-        comboStage = 1;
-    }
-
-    private boolean isSpearItem(ItemStack stack) {
-        if (stack.isEmpty()) return false;
-        Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
-        return id != null && id.getPath().contains("spear");
-    }
-
-    private int findWindChargeSlot(Player player) {
-        for (int i = 0; i < 9; i++) {
-            if (player.getInventory().getItem(i).is(Items.WIND_CHARGE)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private void performRealAttack(Minecraft client) {
-        if (client.player == null || client.gameMode == null) return;
-
-        HitResult hit = client.hitResult;
-        if (hit != null && hit.getType() == HitResult.Type.ENTITY && hit instanceof EntityHitResult entityHit) {
-            client.gameMode.attack(client.player, entityHit.getEntity());
-        }
-        client.player.resetAttackStrengthTicker();
-    }
-
-    private void resetCombo() {
-        comboStage = 0;
-        stageTimer = 0;
-        attackSlot = -1;
-        returnSlot = -1;
-    }
-
-    private void onPresetToggled(Minecraft client, String presetName, boolean enabled) {
-        resetCombo();
-        AttributeSwapConfig.save();
-        sendEnabledState();
-        if (client.player != null) {
-            String displayName = (presetName == null || presetName.isBlank()) ? "未命名预设" : presetName;
-            client.player.sendOverlayMessage(
-                    Component.literal("§6[" + displayName + "] §f" + (enabled ? "§a已开启（已自动关闭其他模式）" : "§c已关闭"))
-            );
-        }
-    }
-
-    public static void syncKeyMappingsFromConfig() {
-        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
-        if (toggleKey1 != null) {
-            toggleKey1.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key1));
-        }
-        if (toggleKey2 != null) {
-            toggleKey2.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key2));
-        }
-        if (toggleKey3 != null) {
-            toggleKey3.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key3));
-        }
-        KeyMapping.resetMapping();
-    }
-
-    public static void sendEnabledState() {
-        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
-        boolean anyEnabled = cfg.enabled1 || cfg.enabled2 || cfg.enabled3;
-        if (ClientPlayNetworking.canSend(AttributeSwapEnabledPayload.TYPE)) {
-            ClientPlayNetworking.send(new AttributeSwapEnabledPayload(anyEnabled));
-        }
-    }
-}
+            pearlDoubleClickTimer =
