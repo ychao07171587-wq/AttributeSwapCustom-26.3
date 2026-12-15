@@ -18,6 +18,7 @@ public class ModMenuIntegration implements ModMenuApi {
                     .setTitle(Component.literal("AttributeSwap 自定义配置"));
 
             ConfigCategory general = builder.getOrCreateCategory(Component.literal("预设与热键设置"));
+            ConfigCategory supply = builder.getOrCreateCategory(Component.literal("低耐久/残血预警与应急补给"));
             ConfigEntryBuilder eb = builder.entryBuilder();
 
             // ===== 预设 1 =====
@@ -147,6 +148,43 @@ public class ModMenuIntegration implements ModMenuApi {
             general.addEntry(eb.startIntSlider(Component.literal("【预设 4】TNT矿车栏位 (0=仅自动查找, 1-9)"), cfg.tntCartSlot4, 0, 9)
                     .setDefaultValue(7)
                     .setSaveConsumer(val -> cfg.tntCartSlot4 = val)
+                    .build());
+
+            // ===== 低耐久/残血预警与应急补给 =====
+            supply.addEntry(eb.startBooleanToggle(Component.literal("开启低耐久/残血屏幕中央上方提醒"), cfg.emergencyAlertEnabled)
+                    .setDefaultValue(true)
+                    .setSaveConsumer(val -> cfg.emergencyAlertEnabled = val)
+                    .build());
+
+            supply.addEntry(eb.startKeyCodeField(
+                            Component.literal("单击切换食物/经验瓶热键 (默认 Q)"),
+                            InputConstants.Type.KEYBOARD.getOrCreate(cfg.emergencyKey))
+                    .setDefaultValue(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_Q))
+                    .setKeySaveConsumer(key -> {
+                        cfg.emergencyKey = key.getValue();
+                        AttributeSwapMod.syncKeyMappingsFromConfig();
+                    })
+                    .build());
+
+            supply.addEntry(eb.startIntSlider(Component.literal("从背包调取补给品占用的快捷栏位 (0=当前手持格, 1-9)"), cfg.supplyHotbarSlot, 0, 9)
+                    .setDefaultValue(9)
+                    .setSaveConsumer(val -> cfg.supplyHotbarSlot = val)
+                    .build());
+
+            supply.addEntry(eb.startIntSlider(Component.literal("装备低耐久警报阈值 (默认 5%)"), cfg.lowDurabilityPercent, 1, 30)
+                    .setDefaultValue(5)
+                    .setSaveConsumer(val -> cfg.lowDurabilityPercent = val)
+                    .build());
+
+            supply.addEntry(eb.startIntSlider(Component.literal("经验瓶修装备健康恢复目标 (默认 65%，自动切回武器)"), cfg.healthyDurabilityPercent, 30, 95)
+                    .setDefaultValue(65)
+                    .setSaveConsumer(val -> cfg.healthyDurabilityPercent = val)
+                    .build());
+
+            supply.addEntry(eb.startFloatField(Component.literal("残血警报与最高优先切食物阈值 (颗心，默认 4.0)"), cfg.lowHealthHearts)
+                    .setDefaultValue(4.0f)
+                    .setMin(1.0f).setMax(10.0f)
+                    .setSaveConsumer(val -> cfg.lowHealthHearts = val)
                     .build());
 
             builder.setSavingRunnable(() -> {
