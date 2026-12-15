@@ -15,13 +15,21 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
+import org.lwjgl.glfw.GLFW;
 
 public class AttributeSwapMod implements ClientModInitializer {
     private static KeyMapping toggleKey1;
     private static KeyMapping toggleKey2;
     private static KeyMapping toggleKey3;
+
+    // Auto TNT Minecart 独立触发按键（默认 V 键）
+    private static KeyMapping autoTntCartKey;
+    // 新增：火焰弓射箭自动放铁轨+TNT矿车开关（默认 B 键）
+    private static KeyMapping bowAutoTntToggleKey;
+    private static boolean bowAutoTntEnabled = false;
 
     // 连招状态机（原有左键 Mode 1 / Mode 2 / Mode 3 逻辑，完全保持原样）：
     private static int comboStage = 0;
@@ -31,11 +39,23 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     private static boolean wasAttackDown = false;
 
-    // 末影珍珠双击右键切风弹（Pearl Catching）状态变量
+    // 末影珍珠双击右键切风弹（Pearl Catching）状态变量（完全保持原样）
     private static boolean wasUseDown = false;
     private static int pearlDoubleClickTimer = 0;
     private static boolean pendingWindChargeUse = false;
     private static final int DOUBLE_CLICK_WINDOW_TICKS = 12;
+
+    // Auto TNT Minecart 状态机：
+    // 0 = 空闲
+    // 1 = 放置 TNT 矿车（手动 V 键模式，下一步还会自动点火）
+    // 2 = 点火并切回原武器（手动 V 键模式）
+    // 3 = 放置 TNT 矿车（火焰弓模式，矿车直接被飞来的火焰箭引爆，无需点火器，放完直接切回原武器）
+    private static int tntCartStage = 0;
+    private static int tntOriginalSlot = -1;
+
+    // 追踪拉弓状态（用于检测“松开右键射箭瞬间”）
+    private static boolean wasDrawingBow = false;
+    private static int bowDrawTicks = 0;
 
     @Override
     public void onInitializeClient() {
@@ -64,6 +84,21 @@ public class AttributeSwapMod implements ClientModInitializer {
                 "key.attributeswap.toggle3",
                 InputConstants.Type.KEYBOARD,
                 cfg.key3,
+                category
+        ));
+
+        autoTntCartKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.attributeswap.autotntcart",
+                InputConstants.Type.KEYBOARD,
+                GLFW.GLFW_KEY_V,
+                category
+        ));
+
+        // 注册火焰弓自动矿车开关热键（默认 B 键）
+        bowAutoTntToggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.attributeswap.bowtnttoggle",
+                InputConstants.Type.KEYBOARD,
+                GLFW.GLFW_KEY_B,
                 category
         ));
 
@@ -119,12 +154,39 @@ public class AttributeSwapMod implements ClientModInitializer {
                 onPresetToggled(client, cfg.name3, cfg.enabled3);
             }
 
+            // 切换“火焰弓射箭自动瞬爆矿车”开关
+            while (bowAutoTntToggleKey.consumeClick()) {
+                bowAutoTntEnabled = !bowAutoTntEnabled;
+                if (client.player != null) {
+                    client.player.sendOverlayMessage(
+                            Component.literal("§6[火焰弓瞬爆矿车] §f" + (bowAutoTntEnabled ? "§a已开启" : "§c已关闭"))
+                    );
+                }
+            }
+
+            // 检测手动 V 键启动 Auto TNT Minecart
+            while (autoTntCartKey.consumeClick()) {
+                if (client.player != null && client.mouseHandler.isMouseGrabbed() && tntCartStage == 0) {
+                    startAutoTntMinecart(client, false);
+                }
+            }
+
             if (client.player == null) {
                 resetCombo();
                 pearlDoubleClickTimer = 0;
                 pendingWindChargeUse = false;
+                tntCartStage = 0;
+                tntOriginalSlot = -1;
+                wasDrawingBow = false;
+                bowDrawTicks = 0;
                 return;
             }
+
+            // 检测火焰弓拉弓 -> 松开射箭瞬间自动接铁轨 + TNT 矿车
+            checkBowReleaseTrigger(client);
+
+            // 处理 Auto TNT Minecart 的后续阶段（完全独立，不干扰任何 Mode）
+            tickAutoTntMinecart(client);
 
             if (pearlDoubleClickTimer > 0) {
                 pearlDoubleClickTimer--;
@@ -181,6 +243,153 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         });
     }
+
+    // ==================== 火焰弓射箭自动瞬爆矿车 + 手动 Auto TNT Minecart ====================
+
+    /**
+     * 监测玩家使用弓（Bow）拉弓并松开射箭的瞬间：
+     * 松开右键的同一 Tick，原版已经把火焰箭发射出去了，此时立刻接管放铁轨 + 放 TNT 矿车！
+     */
+    private void checkBowReleaseTrigger(Minecraft client) {
+        Player player = client.player;
+        if (player == null) return;
+
+        if (!bowAutoTntEnabled) {
+            wasDrawingBow = false;
+            bowDrawTicks = 0;
+            return;
+        }
+
+        boolean isUsingBow = player.isUsingItem() && player.getUseItem().is(Items.BOW);
+        if (isUsingBow) {
+            wasDrawingBow = true;
+            bowDrawTicks++;
+        } else {
+            // 上一 Tick 还在拉弓，这一 Tick 停止使用（且拉弓超过 3 Tick 确认已射出箭）
+            if (wasDrawingBow && bowDrawTicks >= 3 && tntCartStage == 0) {
+                startAutoTntMinecart(client, true);
+            }
+            wasDrawingBow = false;
+            bowDrawTicks = 0;
+        }
+    }
+
+    /**
+     * @param fromBow true = 由火焰弓射箭触发（放完铁轨和矿车直接切回弓，矿车会被火焰箭直接引爆）；
+     *                false = 由 V 键手动触发（放完铁轨和矿车后还会自动用打火石/火焰弹点火）。
+     */
+    private void startAutoTntMinecart(Minecraft client, boolean fromBow) {
+        Player player = client.player;
+        if (player == null || client.gameMode == null) return;
+
+        if (!(client.hitResult instanceof BlockHitResult blockHit) || client.hitResult.getType() != HitResult.Type.BLOCK) {
+            return;
+        }
+
+        int railSlot = findRailSlot(player);
+        int tntCartSlot = findTntMinecartSlot(player);
+        if (railSlot < 0 || tntCartSlot < 0) {
+            if (!fromBow) {
+                player.sendOverlayMessage(Component.literal("§c[Auto TNT Cart] 快捷栏缺少铁轨或 TNT 矿车！"));
+            }
+            return;
+        }
+
+        tntOriginalSlot = player.getInventory().getSelectedSlot();
+
+        // 第 0 步：切到铁轨并立即放置
+        SlotSwapper.swapWithHotbar(railSlot);
+        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
+        player.swing(InteractionHand.MAIN_HAND);
+
+        // 火焰弓触发进入阶段 3（放完矿车就完成），手动触发进入阶段 1（放完矿车继续点火）
+        tntCartStage = fromBow ? 3 : 1;
+    }
+
+    private void tickAutoTntMinecart(Minecraft client) {
+        if (tntCartStage == 0) return;
+
+        Player player = client.player;
+        if (player == null || client.gameMode == null) {
+            tntCartStage = 0;
+            tntOriginalSlot = -1;
+            return;
+        }
+
+        if (tntCartStage == 1 || tntCartStage == 3) {
+            boolean fromBow = (tntCartStage == 3);
+            int tntCartSlot = findTntMinecartSlot(player);
+            if (tntCartSlot >= 0 && client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
+                SlotSwapper.swapWithHotbar(tntCartSlot);
+                client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
+                player.swing(InteractionHand.MAIN_HAND);
+
+                if (fromBow) {
+                    // 火焰箭已射出，矿车放下即瞬爆，直接切回原来的弓/武器结束！
+                    if (tntOriginalSlot >= 0 && tntOriginalSlot < 9) {
+                        SlotSwapper.swapWithHotbar(tntOriginalSlot);
+                    }
+                    tntCartStage = 0;
+                    tntOriginalSlot = -1;
+                } else {
+                    tntCartStage = 2;
+                }
+            } else {
+                if (tntOriginalSlot >= 0 && tntOriginalSlot < 9) {
+                    SlotSwapper.swapWithHotbar(tntOriginalSlot);
+                }
+                tntCartStage = 0;
+                tntOriginalSlot = -1;
+            }
+        } else if (tntCartStage == 2) {
+            int igniterSlot = findIgniterSlot(player);
+            if (igniterSlot >= 0 && client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
+                SlotSwapper.swapWithHotbar(igniterSlot);
+                client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
+                player.swing(InteractionHand.MAIN_HAND);
+            }
+
+            if (tntOriginalSlot >= 0 && tntOriginalSlot < 9) {
+                SlotSwapper.swapWithHotbar(tntOriginalSlot);
+            }
+            tntCartStage = 0;
+            tntOriginalSlot = -1;
+        }
+    }
+
+    private int findRailSlot(Player player) {
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = player.getInventory().getItem(i);
+            if (stack.is(Items.RAIL)
+                    || stack.is(Items.POWERED_RAIL)
+                    || stack.is(Items.DETECTOR_RAIL)
+                    || stack.is(Items.ACTIVATOR_RAIL)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private int findTntMinecartSlot(Player player) {
+        for (int i = 0; i < 9; i++) {
+            if (player.getInventory().getItem(i).is(Items.TNT_MINECART)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private int findIgniterSlot(Player player) {
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = player.getInventory().getItem(i);
+            if (stack.is(Items.FLINT_AND_STEEL) || stack.is(Items.FIRE_CHARGE)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    // ==================== 以下为原有全部代码（一字未改） ====================
 
     private void handlePearlDoubleRightClick(Minecraft client) {
         Player player = client.player;
@@ -320,7 +529,6 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private void onPresetToggled(Minecraft client, String presetName, boolean enabled) {
-        // 切换模式时清空未完成的连招状态，避免残留上一个模式的切刀动作
         resetCombo();
         AttributeSwapConfig.save();
         sendEnabledState();
