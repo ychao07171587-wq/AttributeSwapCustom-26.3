@@ -19,7 +19,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.BlockHitResult;
@@ -229,7 +229,7 @@ public class AttributeSwapMod implements ClientModInitializer {
 
         if (!pendingChestplateRestoreOnLand) return;
 
-        if (!onGround || currentlyFlying || client.screen != null) {
+        if (!onGround || currentlyFlying || !client.mouseHandler.isMouseGrabbed()) {
             return;
         }
 
@@ -265,10 +265,10 @@ public class AttributeSwapMod implements ClientModInitializer {
         int sourceContainerSlot = (chestplateInvSlot < 9) ? (36 + chestplateInvSlot) : chestplateInvSlot;
         int armorChestContainerSlot = 6;
 
-        client.gameMode.handleInventoryMouseClick(syncId, sourceContainerSlot, 0, ClickType.PICKUP, player);
-        client.gameMode.handleInventoryMouseClick(syncId, armorChestContainerSlot, 0, ClickType.PICKUP, player);
+        client.gameMode.handleInventoryMouseClick(syncId, sourceContainerSlot, 0, ContainerInput.PICKUP, player);
+        client.gameMode.handleInventoryMouseClick(syncId, armorChestContainerSlot, 0, ContainerInput.PICKUP, player);
         if (!player.inventoryMenu.getCarried().isEmpty()) {
-            client.gameMode.handleInventoryMouseClick(syncId, sourceContainerSlot, 0, ClickType.PICKUP, player);
+            client.gameMode.handleInventoryMouseClick(syncId, sourceContainerSlot, 0, ContainerInput.PICKUP, player);
         }
 
         player.sendOverlayMessage(Component.literal("§b[自动护甲] §a落地已自动换回胸甲"));
@@ -290,7 +290,7 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     private boolean autoEquipForCombatPreset(Minecraft client, int presetIndex) {
         LocalPlayer player = client.player;
-        if (player == null || client.gameMode == null || client.screen != null) return false;
+        if (player == null || client.gameMode == null || !client.mouseHandler.isMouseGrabbed()) return false;
 
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
         int slotA = -1, slotB = -1;
@@ -358,13 +358,9 @@ public class AttributeSwapMod implements ClientModInitializer {
         return swappedAny;
     }
 
-    /**
-     * 开启 Mode 4（瞬爆矿车）时，完全读取你在 Mod Menu 里设置的 bowSlot4 / railSlot4 / tntCartSlot4，
-     * 只要设为 1~9，就直接从主背包调出对应装备并强制与该快捷栏格位互换。
-     */
     private boolean autoEquipForInstaCart(Minecraft client) {
         LocalPlayer player = client.player;
-        if (player == null || client.gameMode == null || client.screen != null) return false;
+        if (player == null || client.gameMode == null || !client.mouseHandler.isMouseGrabbed()) return false;
 
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
         boolean swappedAny = false;
@@ -415,10 +411,10 @@ public class AttributeSwapMod implements ClientModInitializer {
         int syncId = player.inventoryMenu.containerId;
         int hotbarContainerSlot = 36 + targetHotbarSlot;
 
-        client.gameMode.handleInventoryMouseClick(syncId, backpackSlot, 0, ClickType.PICKUP, player);
-        client.gameMode.handleInventoryMouseClick(syncId, hotbarContainerSlot, 0, ClickType.PICKUP, player);
+        client.gameMode.handleInventoryMouseClick(syncId, backpackSlot, 0, ContainerInput.PICKUP, player);
+        client.gameMode.handleInventoryMouseClick(syncId, hotbarContainerSlot, 0, ContainerInput.PICKUP, player);
         if (!player.inventoryMenu.getCarried().isEmpty()) {
-            client.gameMode.handleInventoryMouseClick(syncId, backpackSlot, 0, ClickType.PICKUP, player);
+            client.gameMode.handleInventoryMouseClick(syncId, backpackSlot, 0, ContainerInput.PICKUP, player);
         }
         return true;
     }
