@@ -134,13 +134,18 @@ public class ModMenuIntegration implements ModMenuApi {
                     })
                     .build());
 
-            general.addEntry(eb.startIntSlider(Component.literal("【预设 4】铁轨栏位 (0=自动查找, 1-9)"), cfg.railSlot4, 0, 9)
-                    .setDefaultValue(0)
+            general.addEntry(eb.startIntSlider(Component.literal("【预设 4】火焰弓栏位 (0=不自动替换, 1-9)"), cfg.bowSlot4, 0, 9)
+                    .setDefaultValue(3)
+                    .setSaveConsumer(val -> cfg.bowSlot4 = val)
+                    .build());
+
+            general.addEntry(eb.startIntSlider(Component.literal("【预设 4】铁轨栏位 (0=仅自动查找, 1-9)"), cfg.railSlot4, 0, 9)
+                    .setDefaultValue(6)
                     .setSaveConsumer(val -> cfg.railSlot4 = val)
                     .build());
 
-            general.addEntry(eb.startIntSlider(Component.literal("【预设 4】TNT矿车栏位 (0=自动查找, 1-9)"), cfg.tntCartSlot4, 0, 9)
-                    .setDefaultValue(0)
+            general.addEntry(eb.startIntSlider(Component.literal("【预设 4】TNT矿车栏位 (0=仅自动查找, 1-9)"), cfg.tntCartSlot4, 0, 9)
+                    .setDefaultValue(7)
                     .setSaveConsumer(val -> cfg.tntCartSlot4 = val)
                     .build());
 
