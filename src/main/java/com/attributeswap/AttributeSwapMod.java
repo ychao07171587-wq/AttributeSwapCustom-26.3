@@ -11,6 +11,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -23,10 +24,6 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static KeyMapping toggleKey3;
 
     // 连招状态机（原有左键 Mode 1 / Mode 2 / Mode 3 逻辑，完全保持原样）：
-    // 0 = 空闲
-    // 1 = 重锤模式：已切到重锤，等待缓冲后砸下
-    // 2 = 已完成攻击，等待停留缓冲后切到副栏位（如胸甲或风弹）
-    // 3 = 长矛模式：已触发长矛突进（Dash），等待突进命中瞬间切重锤砸击
     private static int comboStage = 0;
     private static int stageTimer = 0;
     private static int attackSlot = -1;
@@ -37,7 +34,8 @@ public class AttributeSwapMod implements ClientModInitializer {
     // 新增：末影珍珠双击右键切风弹（Pearl Catching）状态变量
     private static boolean wasUseDown = false;
     private static int pearlDoubleClickTimer = 0;
-    private static final int DOUBLE_CLICK_WINDOW_TICKS = 7; // 双击判定窗口：7 Tick（350毫秒）
+    private static boolean pendingWindChargeUse = false;
+    private static final int DOUBLE_CLICK_WINDOW_TICKS = 12; // 放宽到 12 Tick（0.6秒），双击更轻松触发
 
     @Override
     public void onInitializeClient() {
@@ -111,12 +109,21 @@ public class AttributeSwapMod implements ClientModInitializer {
             if (client.player == null) {
                 resetCombo();
                 pearlDoubleClickTimer = 0;
+                pendingWindChargeUse = false;
                 return;
             }
 
             // 递减珍珠双击计时器
             if (pearlDoubleClickTimer > 0) {
                 pearlDoubleClickTimer--;
+            }
+
+            // 如果刚刚通过双击珍珠切到了风弹，确保这一下风弹稳稳发射出去（不受珍珠冷却影响）
+            if (pendingWindChargeUse) {
+                pendingWindChargeUse = false;
+                if (client.player.getMainHandItem().is(Items.WIND_CHARGE) && client.gameMode != null) {
+                    client.gameMode.useItem(client.player, InteractionHand.MAIN_HAND);
+                }
             }
 
             // 以下为原有的左键连招状态机（完全未修改）
@@ -167,30 +174,26 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     /**
      * 手持末影珍珠（Ender Pearl）时：
-     * - 第一次右键：正常丢出末影珍珠，并开启双击倒计时
-     * - 倒计时内第二次右键：自动切换到快捷栏中的风弹（Wind Charge），让这一下右键直接射出风弹抓珍珠！
+     * - 第一次右键：正常丢出末影珍珠，并开启双击倒计时（即使最后一颗珍珠丢完变空手也能记住）
+     * - 倒计时内第二次右键：自动切换到快捷栏中的风弹（Wind Charge），并自动发射风弹完成 Pearl Catching！
      */
     private void handlePearlDoubleRightClick(Minecraft client) {
         Player player = client.player;
         if (player == null) return;
 
-        // 只有当前主手拿着末影珍珠时才生效
-        if (!player.getMainHandItem().is(Items.ENDER_PEARL)) {
-            pearlDoubleClickTimer = 0;
-            return;
-        }
+        boolean holdingPearl = player.getMainHandItem().is(Items.ENDER_PEARL);
 
         if (pearlDoubleClickTimer > 0) {
             // 这是在窗口期内的第二次右键（双击触发）！
             pearlDoubleClickTimer = 0;
             int windChargeSlot = findWindChargeSlot(player);
             if (windChargeSlot >= 0) {
-                // 在原版处理本次右键使用物品之前切换到风弹，
-                // 这样原版紧接着就会把风弹发射出去，完美完成 Pearl Catching！
                 SlotSwapper.swapWithHotbar(windChargeSlot);
+                // 标记在当前 Tick 结束时直接调用 useItem 发射风弹，避免原版右键冷却吞掉本次发射
+                pendingWindChargeUse = true;
             }
-        } else {
-            // 第一次右键：放行正常丢珍珠，开始记录双击窗口
+        } else if (holdingPearl) {
+            // 第一次右键且手里拿着末影珍珠：放行正常丢珍珠，开始记录双击窗口
             pearlDoubleClickTimer = DOUBLE_CLICK_WINDOW_TICKS;
         }
     }
