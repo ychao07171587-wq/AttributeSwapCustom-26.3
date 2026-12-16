@@ -18,16 +18,17 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.FireworkRocketEntity;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.item.Item;
@@ -39,6 +40,7 @@ import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.function.Predicate;
 
@@ -76,10 +78,8 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static boolean wasHoldingBowUse = false;
     private static int bowHoldTicks = 0;
 
-    // 鞘翅 / 胸甲智能切换与 Wind Burst 弹飞自动穿回鞘翅状态
     private static boolean wasFallFlying = false;
     private static boolean pendingChestplateRestoreOnLand = false;
-    private static int elytraReequipDelayTicks = 0;
 
     private static int supplyMode = 0;
     private static int supplyOriginalHotbarSlot = -1;
@@ -93,6 +93,9 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static int hudHoldTicks = 0;
 
     private static Method cachedContainerClickMethod = null;
+    private static Field cachedFireworkAttachedField = null;
+    private static Field cachedFireworkLifeField = null;
+    private static Field cachedFireworkLifetimeField = null;
 
     @Override
     public void onInitializeClient() {
@@ -137,7 +140,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             resetEmergencySupplyState();
             hudTrackedTarget = null;
             hudHoldTicks = 0;
-            elytraReequipDelayTicks = 0;
         });
 
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
@@ -203,7 +205,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                 riptideBoostWindowTicks = 0;
                 wasFallFlying = false;
                 pendingChestplateRestoreOnLand = false;
-                elytraReequipDelayTicks = 0;
                 hudTrackedTarget = null;
                 hudHoldTicks = 0;
                 return;
@@ -211,7 +212,6 @@ public class AttributeSwapMod implements ClientModInitializer {
 
             updateHudTrackedTarget(client);
             tickEmergencyAlertAndSupply(client);
-            tickElytraBounceReequip(client);
             checkAutoChestplateOnGround(client);
             checkTridentReleaseState(client);
             checkBowReleaseTrigger(client);
@@ -619,7 +619,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             damageTrailRatio = Mth.lerp(0.09f, damageTrailRatio, displayedHealthRatio);
         }
 
-        // 真正的远近透视缩放：近处（<=4.5格）1.05x，10格约 0.65x，20格约 0.42x，越远越小
         float distScale = Mth.clamp(6.2f / Math.max(3.5f, distance + 2.0f), 0.38f, 1.08f);
 
         int barWidth = Math.max(18, Math.round(46 * distScale));
@@ -648,7 +647,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                 graphics.fill(barX - 2, barY - 1, barX - 1, barY + barHeight + 1, midSideBorder);
                 graphics.fill(barX + barWidth + 1, barY - 1, barX + barWidth + 2, barY + barHeight + 1, midSideBorder);
             } else {
-                // 远距离时使用紧凑单层边框，不显得臃肿
                 graphics.fill(barX - 1, barY - 1, barX + barWidth + 1, barY, brightTopBorder);
                 graphics.fill(barX - 1, barY + barHeight, barX + barWidth + 1, barY + barHeight + 1, darkBottomBorder);
                 graphics.fill(barX - 1, barY, barX, barY + barHeight, midSideBorder);
@@ -703,7 +701,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             drawMiniHeart(graphics, barX - 8, barY, hasArmor);
             graphics.text(client.font, String.valueOf(displayHpInt), barX + barWidth + 4, barY - 2, 0xFFFFFFFF, true);
         } else {
-            // 远距离时使用缩放后的小号文字并省略大爱心，精致不挡屏幕
             drawTinyHeart(graphics, barX - 5, barY, hasArmor);
             var pose = graphics.pose();
             pose.pushMatrix();
@@ -1153,7 +1150,58 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  容器点击、Wind Burst 弹飞后自动穿回鞘翅、落地自动胸甲
+    //  Mode 2 专用：清除绑定在玩家身上的烟花推进效果（不脱鞘翅、零冲突）
+    // =========================================================================
+
+    private void clearAttachedFireworkBoost(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null || client.level == null) return;
+
+        AABB searchBox = player.getBoundingBox().inflate(8.0);
+        for (FireworkRocketEntity rocket : client.level.getEntitiesOfClass(FireworkRocketEntity.class, searchBox)) {
+            if (isFireworkAttachedToPlayer(rocket, player)) {
+                try {
+                    if (cachedFireworkLifeField != null) {
+                        int maxLife = (cachedFireworkLifetimeField != null) ? cachedFireworkLifetimeField.getInt(rocket) : 100;
+                        cachedFireworkLifeField.setInt(rocket, Math.max(maxLife + 5, 200));
+                    }
+                } catch (Exception ignored) {}
+                rocket.discard();
+            }
+        }
+    }
+
+    private boolean isFireworkAttachedToPlayer(FireworkRocketEntity rocket, LocalPlayer player) {
+        try {
+            if (cachedFireworkAttachedField == null) {
+                for (Field f : FireworkRocketEntity.class.getDeclaredFields()) {
+                    if (LivingEntity.class.isAssignableFrom(f.getType())) {
+                        f.setAccessible(true);
+                        cachedFireworkAttachedField = f;
+                    } else if (f.getType() == int.class) {
+                        f.setAccessible(true);
+                        if (cachedFireworkLifeField == null) {
+                            cachedFireworkLifeField = f;
+                        } else if (cachedFireworkLifetimeField == null) {
+                            cachedFireworkLifetimeField = f;
+                        }
+                    }
+                }
+            }
+            if (cachedFireworkAttachedField != null) {
+                Object attached = cachedFireworkAttachedField.get(rocket);
+                if (attached == player) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {}
+
+        // 兜底：若烟花就在玩家贴身范围内且玩家正在滑翔，一并清除
+        return player.isFallFlying() && rocket.distanceToSqr(player) <= 6.25;
+    }
+
+    // =========================================================================
+    //  容器点击、落地自动胸甲
     // =========================================================================
 
     private void clickContainerSlot(Minecraft client, int syncId, int slotId, int button, ContainerInput inputType) {
@@ -1180,92 +1228,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         } catch (Exception e) {
             e.printStackTrace();
-        }
-    }
-
-    /**
-     * 鞘翅俯冲砸人瞬间：脱掉鞘翅换上胸甲 -> 立刻切断烟花推力并结算满额下落重击 + 100% 触发 Wind Burst 弹飞！
-     */
-    private boolean swapElytraToChestplateForWindBurst(Minecraft client) {
-        LocalPlayer player = client.player;
-        if (player == null || client.gameMode == null) return false;
-        if (!player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA)) return false;
-
-        Inventory inv = player.getInventory();
-        int chestplateInvSlot = -1;
-        // 优先找背包里的胸甲（不会占用快捷栏格位）
-        for (int i = 9; i < 36; i++) {
-            if (isChestplateItem(inv.getItem(i))) {
-                chestplateInvSlot = i;
-                break;
-            }
-        }
-        if (chestplateInvSlot < 0) {
-            for (int i = 0; i < 9; i++) {
-                if (isChestplateItem(inv.getItem(i))) {
-                    chestplateInvSlot = i;
-                    break;
-                }
-            }
-        }
-        if (chestplateInvSlot < 0) return false;
-
-        int syncId = player.inventoryMenu.containerId;
-        int sourceContainerSlot = (chestplateInvSlot < 9) ? (36 + chestplateInvSlot) : chestplateInvSlot;
-        int armorChestContainerSlot = 6;
-
-        clickContainerSlot(client, syncId, sourceContainerSlot, 0, ContainerInput.PICKUP);
-        clickContainerSlot(client, syncId, armorChestContainerSlot, 0, ContainerInput.PICKUP);
-        if (!player.inventoryMenu.getCarried().isEmpty()) {
-            clickContainerSlot(client, syncId, sourceContainerSlot, 0, ContainerInput.PICKUP);
-        }
-        return true;
-    }
-
-    /**
-     * Wind Burst 弹飞 4 ticks 后，在空中自动穿回鞘翅方便继续连飞
-     */
-    private void tickElytraBounceReequip(Minecraft client) {
-        if (elytraReequipDelayTicks <= 0) return;
-        elytraReequipDelayTicks--;
-        if (elytraReequipDelayTicks > 0) return;
-
-        LocalPlayer player = client.player;
-        if (player == null || client.gameMode == null) return;
-        if (!AttributeSwapConfig.INSTANCE.enabled2) return;
-        if (player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA)) return;
-
-        Inventory inv = player.getInventory();
-        int elytraInvSlot = -1;
-        for (int i = 9; i < 36; i++) {
-            if (inv.getItem(i).is(Items.ELYTRA)) {
-                elytraInvSlot = i;
-                break;
-            }
-        }
-        if (elytraInvSlot < 0) {
-            for (int i = 0; i < 9; i++) {
-                if (inv.getItem(i).is(Items.ELYTRA)) {
-                    elytraInvSlot = i;
-                    break;
-                }
-            }
-        }
-        if (elytraInvSlot < 0) return;
-
-        int syncId = player.inventoryMenu.containerId;
-        int sourceContainerSlot = (elytraInvSlot < 9) ? (36 + elytraInvSlot) : elytraInvSlot;
-        int armorChestContainerSlot = 6;
-
-        clickContainerSlot(client, syncId, sourceContainerSlot, 0, ContainerInput.PICKUP);
-        clickContainerSlot(client, syncId, armorChestContainerSlot, 0, ContainerInput.PICKUP);
-        if (!player.inventoryMenu.getCarried().isEmpty()) {
-            clickContainerSlot(client, syncId, sourceContainerSlot, 0, ContainerInput.PICKUP);
-        }
-
-        // 如果还在空中且向上飞，顺便发一个开始滑翔包，方便按空格/烟花直接续飞
-        if (!player.onGround() && client.getConnection() != null) {
-            client.getConnection().send(new ServerboundPlayerCommandPacket(player, ServerboundPlayerCommandPacket.Action.START_FALL_FLYING));
         }
     }
 
@@ -1652,34 +1614,33 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
 
         // =====================================================================
-        // Mode 2: Elytra Mace（攻击前瞬间脱鞘翅换胸甲切断烟花推力 -> 100% 触发 Wind Burst 弹飞 -> 4 tick 后自动穿回鞘翅）
+        // Mode 2: Elytra Mace（完全恢复原有切重锤逻辑 + 命中时直接把身上烟花推进清零）
         // =====================================================================
         if (cfg.enabled2) {
-            int targetMaceSlot = stackB.is(Items.MACE) ? slotB : (stackA.is(Items.MACE) ? slotA : findMaceSlot(player));
-            if (targetMaceSlot < 0) return;
-
-            int targetReturnSlot = (currentSlot != targetMaceSlot)
-                    ? currentSlot
-                    : ((slotB >= 0 && slotB < 9 && slotB != targetMaceSlot) ? slotB : slotA);
-
-            // 关键：如果正在穿鞘翅滑翔（尤其是刚放了烟花俯冲），攻击瞬间立刻换上胸甲取消滑翔与烟花推力覆盖
-            if (player.isFallFlying() || player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA)) {
-                if (swapElytraToChestplateForWindBurst(client)) {
-                    // 4 ticks（0.2秒）后 Wind Burst 弹飞速度已完全生效，自动穿回鞘翅方便二段接飞
-                    elytraReequipDelayTicks = 4;
-                }
+            // 只要在 Mode 2 下砸到敌人（或攻击瞬间），直接把身上烟花推进清零，保证 Wind Burst 正常弹飞
+            if (client.hitResult != null && client.hitResult.getType() == HitResult.Type.ENTITY) {
+                clearAttachedFireworkBoost(client);
             }
 
-            if (currentSlot != targetMaceSlot) {
-                while (client.options.keyAttack.consumeClick()) {}
-                syncSlotToServer(client, targetMaceSlot);
-                performRealAttack(client);
-
-                attackSlot = targetMaceSlot;
-                returnSlot = targetReturnSlot;
-                stageTimer = Math.max(1, cfg.postAttackHoldTicks);
-                comboStage = 2;
+            if (currentItem.is(Items.MACE)) {
+                return;
             }
+
+            int targetMaceSlot = slotA;
+            int targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
+            if (stackB.is(Items.MACE)) {
+                targetMaceSlot = slotB;
+                targetReturnSlot = slotA;
+            } else if (stackA.is(Items.MACE)) {
+                targetMaceSlot = slotA;
+                targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
+            }
+
+            syncSlotToServer(client, targetMaceSlot);
+            attackSlot = targetMaceSlot;
+            returnSlot = targetReturnSlot;
+            stageTimer = Math.max(1, cfg.postAttackHoldTicks);
+            comboStage = 2;
         }
     }
 
@@ -1721,6 +1682,9 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (client.player == null || client.gameMode == null) return;
         HitResult hit = client.hitResult;
         if (hit != null && hit.getType() == HitResult.Type.ENTITY && hit instanceof EntityHitResult entityHit) {
+            if (AttributeSwapConfig.INSTANCE.enabled2) {
+                clearAttachedFireworkBoost(client);
+            }
             client.gameMode.attack(client.player, entityHit.getEntity());
         }
         client.player.resetAttackStrengthTicker();
