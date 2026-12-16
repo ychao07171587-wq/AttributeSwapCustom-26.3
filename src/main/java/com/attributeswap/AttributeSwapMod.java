@@ -269,7 +269,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  智能按需配装（含 Mode 3 自动同步剑 + 重锤，关闭时自动恢复默认配装）
+    //  智能按需配装
     // =========================================================================
 
     private void handleCombatModeToggle(Minecraft client, int targetMode) {
@@ -296,7 +296,7 @@ public class AttributeSwapMod implements ClientModInitializer {
 
         boolean changed = syncHotbarToDefaultAndActiveModes(client);
 
-        // 开启 Mode 3 时若当前手里没拿剑/斧，自动切到快捷栏里的剑上，直接拿着剑平砍即可触发
+        // 开启 Mode 3 时若当前手里没拿剑/斧，自动切到快捷栏里的剑上
         if (nextState && targetMode == 3) {
             int swordSlot = findSwordOrAxeSlot(player);
             if (swordSlot >= 0 && !isSwordOrAxe(player.getMainHandItem())) {
@@ -1437,9 +1437,44 @@ public class AttributeSwapMod implements ClientModInitializer {
         ItemStack stackB = (slotB >= 0 && slotB < 9) ? player.getInventory().getItem(slotB) : ItemStack.EMPTY;
 
         // =====================================================================
-        // Mode 3: 无需提前拿重锤蓄力 + 快捷栏明显可见切锤再切回剑！
-        // 1) 同一 Tick 0 延迟切重锤 -> 发出满蓄力破甲攻击（保留剑的高攻速冷却+重锤Breach IV）
-        // 2) 快捷栏光标在重锤停留 postAttackHoldTicks（可见切槽动效）后自动切回剑
+        // Mode 1: Spear Mace（仅在 enabled1 开启时才执行长矛与风弹切槽，关掉后绝不干扰手动用矛/重锤）
+        // =====================================================================
+        if (cfg.enabled1) {
+            if (currentItem.is(Items.MACE)) {
+                if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) {
+                    syncSlotToServer(client, slotB);
+                    return;
+                }
+                if (stackA.is(Items.WIND_CHARGE) && currentSlot != slotA) {
+                    syncSlotToServer(client, slotA);
+                    return;
+                }
+                if (isSpearItem(stackA) && currentSlot != slotA && player.onGround()) {
+                    int windChargeSlot = findWindChargeSlot(player);
+                    syncSlotToServer(client, windChargeSlot >= 0 ? windChargeSlot : slotA);
+                    return;
+                }
+                return;
+            }
+
+            if (isSpearItem(stackA) || isSpearItem(stackB)) {
+                int spearSlot = isSpearItem(stackA) ? slotA : slotB;
+                int followUpSlot = (spearSlot == slotA) ? slotB : slotA;
+                syncSlotToServer(client, spearSlot);
+                if (followUpSlot >= 0 && followUpSlot < 9 && followUpSlot != spearSlot) {
+                    attackSlot = spearSlot;
+                    returnSlot = followUpSlot;
+                    int windChargeSlot = findWindChargeSlot(player);
+                    finalRestoreSlot = (windChargeSlot >= 0) ? windChargeSlot : currentSlot;
+                    stageTimer = Math.max(1, cfg.attackDelayTicks);
+                    comboStage = 3;
+                }
+                return;
+            }
+        }
+
+        // =====================================================================
+        // Mode 3: Breach Sword Mace（手持剑直接攻击 -> 0 延迟切重锤打满蓄力破甲 -> 可见停留后切回剑）
         // =====================================================================
         if (cfg.enabled3) {
             int swordSlot = isSwordOrAxe(stackA) ? slotA : (isSwordOrAxe(stackB) ? slotB : findSwordOrAxeSlot(player));
@@ -1448,14 +1483,11 @@ public class AttributeSwapMod implements ClientModInitializer {
 
             int restoreWeaponSlot = (currentSlot == swordSlot || isSwordOrAxe(currentItem)) ? currentSlot : swordSlot;
 
-            // 消费掉原版默认左键，由我们精确控制 0 延迟切锤 + 攻击
             while (client.options.keyAttack.consumeClick()) {}
 
-            // 同一 Tick 内立即切重锤并挥击（继承剑的满蓄力冷却 + 重锤破甲）
             syncSlotToServer(client, maceSlot);
             performRealAttack(client);
 
-            // 快捷栏在重锤上停留可见帧（默认 2 ticks），随后自动切回剑
             attackSlot = maceSlot;
             returnSlot = restoreWeaponSlot;
             stageTimer = Math.max(1, cfg.postAttackHoldTicks);
@@ -1463,7 +1495,9 @@ public class AttributeSwapMod implements ClientModInitializer {
             return;
         }
 
-        // Mode 4: Trident Mace（三叉戟 + 重锤）
+        // =====================================================================
+        // Mode 4: Trident Mace（三叉戟 + 重锤：激流升空或普通切换重锤重击后切回三叉戟）
+        // =====================================================================
         if (cfg.enabled4) {
             int tridentSlot = stackA.is(Items.TRIDENT) ? slotA : (stackB.is(Items.TRIDENT) ? slotB : findTridentSlot(player));
             int maceSlot = stackB.is(Items.MACE) ? slotB : (stackA.is(Items.MACE) ? slotA : findMaceSlot(player));
@@ -1489,45 +1523,24 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         }
 
-        if (currentItem.is(Items.MACE)) {
-            if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) { syncSlotToServer(client, slotB); return; }
-            if (stackA.is(Items.WIND_CHARGE) && currentSlot != slotA) { syncSlotToServer(client, slotA); return; }
-            if (isSpearItem(stackA) && currentSlot != slotA) {
-                if (player.onGround()) {
-                    int windChargeSlot = findWindChargeSlot(player);
-                    syncSlotToServer(client, windChargeSlot >= 0 ? windChargeSlot : slotA);
-                    return;
-                }
-            } else {
+        // =====================================================================
+        // Mode 2: Elytra Mace（或其它通用重锤预设）
+        // =====================================================================
+        if (cfg.enabled2) {
+            if (currentItem.is(Items.MACE)) {
                 return;
             }
+            int targetMaceSlot = slotA;
+            int targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
+            if (stackB.is(Items.MACE)) { targetMaceSlot = slotB; targetReturnSlot = slotA; }
+            else if (stackA.is(Items.MACE)) { targetMaceSlot = slotA; targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot; }
+
+            syncSlotToServer(client, targetMaceSlot);
+            attackSlot = targetMaceSlot;
+            returnSlot = targetReturnSlot;
+            stageTimer = Math.max(1, cfg.postAttackHoldTicks);
+            comboStage = 2;
         }
-
-        if (isSpearItem(stackA) || isSpearItem(stackB)) {
-            int spearSlot = isSpearItem(stackA) ? slotA : slotB;
-            int followUpSlot = (spearSlot == slotA) ? slotB : slotA;
-            syncSlotToServer(client, spearSlot);
-            if (followUpSlot >= 0 && followUpSlot < 9 && followUpSlot != spearSlot) {
-                attackSlot = spearSlot;
-                returnSlot = followUpSlot;
-                int windChargeSlot = findWindChargeSlot(player);
-                finalRestoreSlot = (windChargeSlot >= 0) ? windChargeSlot : currentSlot;
-                stageTimer = Math.max(1, cfg.attackDelayTicks);
-                comboStage = 3;
-            }
-            return;
-        }
-
-        int targetMaceSlot = slotA;
-        int targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
-        if (stackB.is(Items.MACE)) { targetMaceSlot = slotB; targetReturnSlot = slotA; }
-        else if (stackA.is(Items.MACE)) { targetMaceSlot = slotA; targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot; }
-
-        syncSlotToServer(client, targetMaceSlot);
-        attackSlot = targetMaceSlot;
-        returnSlot = targetReturnSlot;
-        stageTimer = Math.max(1, cfg.postAttackHoldTicks);
-        comboStage = 2;
     }
 
     private boolean isSpearItem(ItemStack stack) {
