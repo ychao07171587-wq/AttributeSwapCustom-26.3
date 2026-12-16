@@ -6,10 +6,12 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
@@ -118,6 +120,13 @@ public class AttributeSwapMod implements ClientModInitializer {
         emergencySupplyKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.attributeswap.emergencysupply", InputConstants.Type.KEYBOARD, cfg.emergencyKey, category
         ));
+
+        // 注册 MC 26.3 原生 Fabric HUD 元素（渲染在快捷栏之后，准星上方）
+        HudElementRegistry.attachElementAfter(
+                VanillaHudElements.HOTBAR,
+                Identifier.fromNamespaceAndPath("attributeswap", "target_health_hud"),
+                AttributeSwapMod::renderTargetHealthBarHud
+        );
 
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
             syncKeyMappingsFromConfig();
@@ -313,7 +322,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  简易动态血条 + 护甲银条 + 材质外发光边框 HUD（由 GuiHudMixin 直接驱动渲染）
+    //  简易动态血条 + 护甲银条 + 材质外发光边框 HUD（MC 26.3 GuiGraphicsExtractor）
     // =========================================================================
 
     private void updateHudTrackedTarget(Minecraft client) {
@@ -399,9 +408,9 @@ public class AttributeSwapMod implements ClientModInitializer {
                 && !living.isInvisibleTo(player);
     }
 
-    public static void renderTargetHealthBarHud(GuiGraphics graphics, DeltaTracker deltaTracker) {
+    public static void renderTargetHealthBarHud(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
         Minecraft client = Minecraft.getInstance();
-        if (client.player == null || client.options.hideGui || hudTrackedTarget == null) return;
+        if (client.player == null || client.gui.hud.isHidden() || hudTrackedTarget == null) return;
         if (!hudTrackedTarget.isAlive() || hudTrackedTarget.isRemoved()) return;
 
         LivingEntity target = hudTrackedTarget;
@@ -483,10 +492,10 @@ public class AttributeSwapMod implements ClientModInitializer {
         int displayHpInt = Math.max(1, Mth.ceil(curHealth));
         if (curHealth <= 0.0f) displayHpInt = 0;
         String hpText = String.valueOf(displayHpInt);
-        graphics.drawString(client.font, hpText, barX + barWidth + 4, barY + 1, 0xFFFFFFFF, true);
+        graphics.text(client.font, hpText, barX + barWidth + 4, barY + 1, 0xFFFFFFFF, true);
     }
 
-    private static void drawPixelHeart(GuiGraphics graphics, int x, int y, boolean silverTrim) {
+    private static void drawPixelHeart(GuiGraphicsExtractor graphics, int x, int y, boolean silverTrim) {
         int outline = silverTrim ? 0xFFD8E2EC : 0xFF141414;
         graphics.fill(x + 1, y, x + 3, y + 1, outline);
         graphics.fill(x + 4, y, x + 6, y + 1, outline);
