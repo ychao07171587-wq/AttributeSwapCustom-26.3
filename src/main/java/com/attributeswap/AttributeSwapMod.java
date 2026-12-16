@@ -22,7 +22,6 @@ import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.decoration.ArmorStand;
@@ -47,6 +46,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static KeyMapping toggleKey2;
     private static KeyMapping toggleKey3;
     private static KeyMapping toggleKey4;
+    private static KeyMapping toggleKey5;
     private static KeyMapping autoTntCartKey;
     private static KeyMapping emergencySupplyKey;
 
@@ -57,12 +57,15 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static int finalRestoreSlot = -1;
     private static boolean wasAttackDown = false;
 
+    private static boolean wasHoldingTridentUse = false;
+    private static int tridentHoldTicks = 0;
+    private static int riptideBoostWindowTicks = 0;
+
     private static boolean wasUseDown = false;
     private static int pearlDoubleClickTimer = 0;
     private static boolean pendingWindChargeUse = false;
     private static final int DOUBLE_CLICK_WINDOW_TICKS = 12;
 
-    // Mode 4 瞬爆矿车按 tick 依次切换（录屏可见每一步切换过程，不 0-tick 瞬跳）
     private static int tntCartStage = 0;
     private static int tntStageTimer = 0;
     private static int tntOriginalSlot = -1;
@@ -81,7 +84,6 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static int supplySwappedBackpackSlot = -1;
     private static int alertCooldownTicks = 0;
 
-    // 迷你头顶跟随血条 HUD 状态（支持 Player 与 Mob 独立自定义距离）
     private static LivingEntity hudTrackedTarget = null;
     private static float displayedHealthRatio = 1.0f;
     private static float damageTrailRatio = 1.0f;
@@ -109,6 +111,9 @@ public class AttributeSwapMod implements ClientModInitializer {
         ));
         toggleKey4 = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.attributeswap.toggle4", InputConstants.Type.KEYBOARD, cfg.key4, category
+        ));
+        toggleKey5 = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.attributeswap.toggle5", InputConstants.Type.KEYBOARD, cfg.key5, category
         ));
         autoTntCartKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.attributeswap.autotntcart", InputConstants.Type.KEYBOARD, InputConstants.KEY_V, category
@@ -161,7 +166,10 @@ public class AttributeSwapMod implements ClientModInitializer {
                 handleCombatModeToggle(client, 3);
             }
             while (toggleKey4.consumeClick()) {
-                handleMode4Toggle(client);
+                handleCombatModeToggle(client, 4);
+            }
+            while (toggleKey5.consumeClick()) {
+                handleMode5Toggle(client);
             }
 
             while (autoTntCartKey.consumeClick()) {
@@ -186,6 +194,9 @@ public class AttributeSwapMod implements ClientModInitializer {
                 pendingWindChargeUse = false;
                 wasHoldingBowUse = false;
                 bowHoldTicks = 0;
+                wasHoldingTridentUse = false;
+                tridentHoldTicks = 0;
+                riptideBoostWindowTicks = 0;
                 wasFallFlying = false;
                 pendingChestplateRestoreOnLand = false;
                 hudTrackedTarget = null;
@@ -196,6 +207,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             updateHudTrackedTarget(client);
             tickEmergencyAlertAndSupply(client);
             checkAutoChestplateOnGround(client);
+            checkTridentReleaseState(client);
             checkBowReleaseTrigger(client);
             tickTntCartSequence(client);
 
@@ -208,7 +220,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                 }
             }
 
-            // 保留原本自然延迟，且每一步切换都在底部快捷栏清晰可见
             if (comboStage == 1) {
                 if (stageTimer > 0) stageTimer--;
                 if (stageTimer <= 0) {
@@ -223,7 +234,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                     }
                 }
             } else if (comboStage == 3) {
-                // Spear -> Mace 自然延迟切换，砸完重锤后进入第 4 阶段自动切回风弹方便起飞继续 Spear Dashing
                 if (stageTimer > 0) stageTimer--;
                 if (stageTimer <= 0) {
                     if (returnSlot >= 0) {
@@ -241,7 +251,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                     }
                 }
             } else if (comboStage == 4) {
-                // 重锤砸完飞起后，自动切回风弹栏位，方便继续空中风弹接 Spear Dashing
                 if (stageTimer > 0) stageTimer--;
                 if (stageTimer <= 0) {
                     if (finalRestoreSlot >= 0) {
@@ -260,8 +269,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  智能按需配装（以默认 PvP 配装为最高优先级，绝不盲目顶掉已有核心武器）
-    //  默认配装: 1剑(0) 2烟花(1) 3鞘翅(2) 4矛(3) 5珍珠(4) 6金苹果(5) 7金胡萝卜(6) 8重锤(7) 9风弹(8)
+    //  智能按需配装（含 Mode 3 自动同步剑 + 重锤，关闭时自动恢复默认配装）
     // =========================================================================
 
     private void handleCombatModeToggle(Minecraft client, int targetMode) {
@@ -271,35 +279,45 @@ public class AttributeSwapMod implements ClientModInitializer {
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
         boolean wasActive = (targetMode == 1 && cfg.enabled1)
                 || (targetMode == 2 && cfg.enabled2)
-                || (targetMode == 3 && cfg.enabled3);
+                || (targetMode == 3 && cfg.enabled3)
+                || (targetMode == 4 && cfg.enabled4);
         boolean nextState = !wasActive;
 
         cfg.enabled1 = (targetMode == 1) && nextState;
         cfg.enabled2 = (targetMode == 2) && nextState;
         cfg.enabled3 = (targetMode == 3) && nextState;
+        cfg.enabled4 = (targetMode == 4) && nextState;
 
-        boolean closedMode4 = false;
-        if (nextState && targetMode == 2 && cfg.enabled4) {
-            cfg.enabled4 = false;
-            closedMode4 = true;
+        boolean closedMode5 = false;
+        if (nextState && targetMode == 2 && cfg.enabled5) {
+            cfg.enabled5 = false;
+            closedMode5 = true;
         }
 
         boolean changed = syncHotbarToDefaultAndActiveModes(client);
+
+        // 开启 Mode 3 时若当前手里没拿剑/斧，自动切到快捷栏里的剑上，直接拿着剑平砍即可触发
+        if (nextState && targetMode == 3) {
+            int swordSlot = findSwordOrAxeSlot(player);
+            if (swordSlot >= 0 && !isSwordOrAxe(player.getMainHandItem())) {
+                syncSlotToServer(client, swordSlot);
+            }
+        }
 
         if (nextState && !isPresetElytraMode(getPresetName(targetMode))) {
             pendingChestplateRestoreOnLand = true;
         }
 
-        onPresetToggled(client, getPresetName(targetMode), nextState, true, changed, closedMode4);
+        onPresetToggled(client, getPresetName(targetMode), nextState, true, changed, closedMode5);
     }
 
-    private void handleMode4Toggle(Minecraft client) {
+    private void handleMode5Toggle(Minecraft client) {
         LocalPlayer player = client.player;
         if (player == null) return;
 
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
-        boolean nextState = !cfg.enabled4;
-        cfg.enabled4 = nextState;
+        boolean nextState = !cfg.enabled5;
+        cfg.enabled5 = nextState;
 
         if (nextState && cfg.enabled2) {
             cfg.enabled2 = false;
@@ -310,7 +328,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             pendingChestplateRestoreOnLand = true;
         }
 
-        onPresetToggled(client, cfg.name4, nextState, false, changed, false);
+        onPresetToggled(client, cfg.name5, nextState, false, changed, false);
     }
 
     private boolean syncHotbarToDefaultAndActiveModes(Minecraft client) {
@@ -320,13 +338,13 @@ public class AttributeSwapMod implements ClientModInitializer {
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
         boolean changed = false;
 
-        boolean mode4Active = cfg.enabled4;
+        boolean mode5Active = cfg.enabled5;
 
-        int bowSlot = (cfg.bowSlot4 >= 1 && cfg.bowSlot4 <= 9) ? (cfg.bowSlot4 - 1) : 2;
-        int railSlot = (cfg.railSlot4 >= 1 && cfg.railSlot4 <= 9) ? (cfg.railSlot4 - 1) : 5;
-        int cartSlot = (cfg.tntCartSlot4 >= 1 && cfg.tntCartSlot4 <= 9) ? (cfg.tntCartSlot4 - 1) : 6;
+        int bowSlot = (cfg.bowSlot5 >= 1 && cfg.bowSlot5 <= 9) ? (cfg.bowSlot5 - 1) : 2;
+        int railSlot = (cfg.railSlot5 >= 1 && cfg.railSlot5 <= 9) ? (cfg.railSlot5 - 1) : 5;
+        int cartSlot = (cfg.tntCartSlot5 >= 1 && cfg.tntCartSlot5 <= 9) ? (cfg.tntCartSlot5 - 1) : 6;
 
-        if (mode4Active) {
+        if (mode5Active) {
             changed |= ensureItemInSlotFromBackpack(client, bowSlot, s -> s.is(Items.BOW));
             changed |= ensureItemInSlotFromBackpack(client, railSlot, this::isRailItem);
             changed |= ensureItemInSlotFromBackpack(client, cartSlot, s -> s.is(Items.TNT_MINECART));
@@ -336,12 +354,12 @@ public class AttributeSwapMod implements ClientModInitializer {
             changed |= restoreDefaultSlotIfNotOccupied(client, 6, Items.GOLDEN_CARROT);
         }
 
-        changed |= restoreDefaultSlotIfNotOccupied(client, 0, Items.NETHERITE_SWORD); // 1格: 剑
-        changed |= restoreDefaultSlotIfNotOccupied(client, 1, Items.FIREWORK_ROCKET); // 2格: 烟花
-        changed |= restoreDefaultSlotIfNotOccupied(client, 3, Items.NETHERITE_SPEAR); // 4格: 矛
-        changed |= restoreDefaultSlotIfNotOccupied(client, 4, Items.ENDER_PEARL);     // 5格: 珍珠
-        changed |= restoreDefaultSlotIfNotOccupied(client, 7, Items.MACE);            // 8格: 重锤
-        changed |= restoreDefaultSlotIfNotOccupied(client, 8, Items.WIND_CHARGE);     // 9格: 风弹
+        changed |= restoreDefaultSlotIfNotOccupied(client, 0, Items.NETHERITE_SWORD);
+        changed |= restoreDefaultSlotIfNotOccupied(client, 1, Items.FIREWORK_ROCKET);
+        changed |= restoreDefaultSlotIfNotOccupied(client, 3, Items.NETHERITE_SPEAR);
+        changed |= restoreDefaultSlotIfNotOccupied(client, 4, Items.ENDER_PEARL);
+        changed |= restoreDefaultSlotIfNotOccupied(client, 7, Items.MACE);
+        changed |= restoreDefaultSlotIfNotOccupied(client, 8, Items.WIND_CHARGE);
 
         if (cfg.enabled1) {
             changed |= ensureModeWeaponsAvailable(client, 1);
@@ -349,6 +367,8 @@ public class AttributeSwapMod implements ClientModInitializer {
             changed |= ensureModeWeaponsAvailable(client, 2);
         } else if (cfg.enabled3) {
             changed |= ensureModeWeaponsAvailable(client, 3);
+        } else if (cfg.enabled4) {
+            changed |= ensureModeWeaponsAvailable(client, 4);
         }
 
         return changed;
@@ -359,10 +379,10 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (player == null) return false;
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
 
-        if (cfg.enabled4) {
-            int bowSlot = (cfg.bowSlot4 >= 1 && cfg.bowSlot4 <= 9) ? (cfg.bowSlot4 - 1) : 2;
-            int railSlot = (cfg.railSlot4 >= 1 && cfg.railSlot4 <= 9) ? (cfg.railSlot4 - 1) : 5;
-            int cartSlot = (cfg.tntCartSlot4 >= 1 && cfg.tntCartSlot4 <= 9) ? (cfg.tntCartSlot4 - 1) : 6;
+        if (cfg.enabled5) {
+            int bowSlot = (cfg.bowSlot5 >= 1 && cfg.bowSlot5 <= 9) ? (cfg.bowSlot5 - 1) : 2;
+            int railSlot = (cfg.railSlot5 >= 1 && cfg.railSlot5 <= 9) ? (cfg.railSlot5 - 1) : 5;
+            int cartSlot = (cfg.tntCartSlot5 >= 1 && cfg.tntCartSlot5 <= 9) ? (cfg.tntCartSlot5 - 1) : 6;
             if (defaultSlot == bowSlot || defaultSlot == railSlot || defaultSlot == cartSlot) {
                 return false;
             }
@@ -411,6 +431,15 @@ public class AttributeSwapMod implements ClientModInitializer {
                 int slotB = Mth.clamp(cfg.secondarySlot3 - 1, 0, 8);
                 changed |= ensureItemInSlotFromBackpack(client, slotB, s -> s.is(Items.MACE));
             }
+        } else if (modeIndex == 4) {
+            if (findInHotbar(inv, s -> s.is(Items.TRIDENT)) < 0) {
+                int slotA = Mth.clamp(cfg.primarySlot4 - 1, 0, 8);
+                changed |= ensureItemInSlotFromBackpack(client, slotA, s -> s.is(Items.TRIDENT));
+            }
+            if (findInHotbar(inv, s -> s.is(Items.MACE)) < 0) {
+                int slotB = Mth.clamp(cfg.secondarySlot4 - 1, 0, 8);
+                changed |= ensureItemInSlotFromBackpack(client, slotB, s -> s.is(Items.MACE));
+            }
         }
         return changed;
     }
@@ -455,12 +484,13 @@ public class AttributeSwapMod implements ClientModInitializer {
             case 2 -> cfg.name2;
             case 3 -> cfg.name3;
             case 4 -> cfg.name4;
+            case 5 -> cfg.name5;
             default -> "预设";
         };
     }
 
     // =========================================================================
-    //  迷你头顶跟随血条 HUD（Player 与普通生物独立可自定义距离）
+    //  极简像素 3D 微光头顶血条 HUD（自定义血条完整保留）
     // =========================================================================
 
     private static double getMaxAllowedHudDistance(LivingEntity entity) {
@@ -584,9 +614,9 @@ public class AttributeSwapMod implements ClientModInitializer {
             damageTrailRatio = Mth.lerp(0.09f, damageTrailRatio, displayedHealthRatio);
         }
 
-        float distScale = Mth.clamp(5.0f / Math.max(2.5f, distance), 0.78f, 1.12f);
-        int barWidth = Math.max(34, Math.round(42 * distScale));
-        int barHeight = Math.max(3, Math.round(4 * distScale));
+        float distScale = Mth.clamp(5.0f / Math.max(2.5f, distance), 0.80f, 1.15f);
+        int barWidth = Math.max(36, Math.round(44 * distScale));
+        int barHeight = 4;
 
         int barX = Math.round(screenX - barWidth / 2.0f);
         int barY = Math.round(screenY - barHeight - 4);
@@ -594,56 +624,62 @@ public class AttributeSwapMod implements ClientModInitializer {
         barX = Mth.clamp(barX, 14, screenWidth - barWidth - 18);
         barY = Mth.clamp(barY, 8, screenHeight - 24);
 
-        int armorValue = target.getArmorValue();
-        boolean hasArmor = armorValue > 0 || hasAnyArmorEquipped(target);
-        int glowBorderColor = getArmorMaterialGlowColor(target);
+        boolean hasArmor = target.getArmorValue() > 0 || hasAnyArmorEquipped(target);
+        int armorBorderRgb = getArmorMaterialBorderColor(target);
 
-        if (hasArmor && glowBorderColor != 0) {
-            int outerGlow = (glowBorderColor & 0x00FFFFFF) | 0x55000000;
-            int innerGlow = (glowBorderColor & 0x00FFFFFF) | 0xDD000000;
-            graphics.fill(barX - 2, barY - 2, barX + barWidth + 2, barY + barHeight + 2, outerGlow);
-            graphics.fill(barX - 1, barY - 1, barX + barWidth + 1, barY + barHeight + 1, innerGlow);
+        if (hasArmor && armorBorderRgb != 0) {
+            int subtleGlow = (armorBorderRgb & 0x00FFFFFF) | 0x36000000;
+            int brightTopBorder = lightenRgb(armorBorderRgb, 0.25f) | 0xFF000000;
+            int midSideBorder = (armorBorderRgb & 0x00FFFFFF) | 0xFF000000;
+            int darkBottomBorder = darkenRgb(armorBorderRgb, 0.28f) | 0xFF000000;
+
+            graphics.fill(barX - 3, barY - 3, barX + barWidth + 3, barY + barHeight + 3, subtleGlow);
+            graphics.fill(barX - 2, barY - 2, barX + barWidth + 2, barY - 1, brightTopBorder);
+            graphics.fill(barX - 2, barY + barHeight + 1, barX + barWidth + 2, barY + barHeight + 2, darkBottomBorder);
+            graphics.fill(barX - 2, barY - 1, barX - 1, barY + barHeight + 1, midSideBorder);
+            graphics.fill(barX + barWidth + 1, barY - 1, barX + barWidth + 2, barY + barHeight + 1, midSideBorder);
         } else {
-            graphics.fill(barX - 1, barY - 1, barX + barWidth + 1, barY + barHeight + 1, 0xCC101010);
+            graphics.fill(barX - 2, barY - 2, barX + barWidth + 2, barY + barHeight + 2, 0xCC18181B);
         }
 
-        graphics.fill(barX, barY, barX + barWidth, barY + barHeight, 0xCC181818);
+        graphics.fill(barX - 1, barY - 1, barX + barWidth + 1, barY + barHeight + 1, 0xE6111317);
+        graphics.fill(barX, barY, barX + barWidth, barY + barHeight, 0xCC1E2229);
 
         int trailWidth = Math.round(barWidth * Mth.clamp(damageTrailRatio, 0.0f, 1.0f));
         if (trailWidth > 0) {
-            graphics.fill(barX, barY, barX + trailWidth, barY + barHeight, 0xDDFFFFFF);
+            graphics.fill(barX, barY, barX + trailWidth, barY + barHeight, 0xCCFFFFFF);
         }
 
         int fillWidth = Math.round(barWidth * Mth.clamp(displayedHealthRatio, 0.0f, 1.0f));
         if (fillWidth > 0) {
             int mainColor;
+            int topHighlight;
+            int bottomShadow;
+
             if (hasArmor) {
-                mainColor = lerpRgbColor(0xFF9AA5B1, 0xFFE2E8F0, displayedHealthRatio);
+                mainColor = 0xFFB8C0C8;
+                topHighlight = 0xFFE2E8F0;
+                bottomShadow = 0xFF7D8590;
             } else if (displayedHealthRatio > 0.5f) {
-                mainColor = lerpRgbColor(0xFFE6C229, 0xFF39C848, (displayedHealthRatio - 0.5f) * 2.0f);
+                mainColor = lerpRgbColor(0xFFEAB308, 0xFF22C55E, (displayedHealthRatio - 0.5f) * 2.0f);
+                topHighlight = lightenRgb(mainColor, 0.28f) | 0xFF000000;
+                bottomShadow = darkenRgb(mainColor, 0.28f) | 0xFF000000;
             } else {
-                mainColor = lerpRgbColor(0xFFE03131, 0xFFE6C229, displayedHealthRatio * 2.0f);
+                mainColor = lerpRgbColor(0xFFEF4444, 0xFFEAB308, displayedHealthRatio * 2.0f);
+                topHighlight = lightenRgb(mainColor, 0.28f) | 0xFF000000;
+                bottomShadow = darkenRgb(mainColor, 0.28f) | 0xFF000000;
             }
+
             graphics.fill(barX, barY, barX + fillWidth, barY + barHeight, mainColor);
-            graphics.fill(barX, barY, barX + fillWidth, barY + 1, 0x55FFFFFF);
+            graphics.fill(barX, barY, barX + fillWidth, barY + 1, topHighlight);
+            graphics.fill(barX, barY + barHeight - 1, barX + fillWidth, barY + barHeight, bottomShadow);
         }
 
-        if (hasArmor) {
-            int armorBarY = barY + barHeight + 1;
-            int armorBarHeight = 2;
-            float armorRatio = Mth.clamp(armorValue / 20.0f, 0.0f, 1.0f);
-            int armorFill = Math.round(barWidth * armorRatio);
-            graphics.fill(barX, armorBarY, barX + barWidth, armorBarY + armorBarHeight, 0xBB202428);
-            if (armorFill > 0) {
-                graphics.fill(barX, armorBarY, barX + armorFill, armorBarY + armorBarHeight, 0xFFE5ECF4);
-            }
-        }
-
-        drawMiniHeart(graphics, barX - 7, barY, hasArmor);
+        drawMiniHeart(graphics, barX - 8, barY, hasArmor);
 
         int displayHpInt = Math.max(1, Mth.ceil(curHealth));
         if (curHealth <= 0.0f) displayHpInt = 0;
-        graphics.text(client.font, String.valueOf(displayHpInt), barX + barWidth + 3, barY - 2, 0xFFFFFFFF, true);
+        graphics.text(client.font, String.valueOf(displayHpInt), barX + barWidth + 4, barY - 2, 0xFFFFFFFF, true);
     }
 
     private static float[] projectWorldToScreen(Minecraft client, double worldX, double worldY, double worldZ,
@@ -711,7 +747,7 @@ public class AttributeSwapMod implements ClientModInitializer {
                 || !entity.getItemBySlot(EquipmentSlot.FEET).isEmpty();
     }
 
-    private static int getArmorMaterialGlowColor(LivingEntity entity) {
+    private static int getArmorMaterialBorderColor(LivingEntity entity) {
         EquipmentSlot[] slots = new EquipmentSlot[]{
                 EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
         };
@@ -729,22 +765,25 @@ public class AttributeSwapMod implements ClientModInitializer {
             int color = 0;
             if (path.startsWith("netherite_")) {
                 rank = 6;
-                color = 0xFFB84DFF;
+                color = 0xA855F7;
             } else if (path.startsWith("diamond_")) {
                 rank = 5;
-                color = 0xFF2CE6FF;
+                color = 0x22D3EE;
             } else if (path.startsWith("iron_")) {
                 rank = 4;
-                color = 0xFFE6EEF8;
+                color = 0x60A5FA;
             } else if (path.startsWith("golden_")) {
                 rank = 3;
-                color = 0xFFFFD43B;
-            } else if (path.startsWith("chainmail_") || path.startsWith("copper_")) {
+                color = 0xFACC15;
+            } else if (path.startsWith("copper_")) {
                 rank = 2;
-                color = 0xFF94A3B8;
+                color = 0xEA7B3C;
+            } else if (path.startsWith("chainmail_")) {
+                rank = 2;
+                color = 0x2DD4BF;
             } else if (path.startsWith("leather_") || stack.is(Items.TURTLE_HELMET)) {
                 rank = 1;
-                color = 0xFFE08E45;
+                color = 0xD97736;
             }
 
             if (rank > bestRank) {
@@ -753,6 +792,26 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         }
         return bestColor;
+    }
+
+    private static int lightenRgb(int rgb, float amount) {
+        int r = (rgb >> 16) & 0xFF;
+        int g = (rgb >> 8) & 0xFF;
+        int b = rgb & 0xFF;
+        r = Mth.clamp(Math.round(r + (255 - r) * amount), 0, 255);
+        g = Mth.clamp(Math.round(g + (255 - g) * amount), 0, 255);
+        b = Mth.clamp(Math.round(b + (255 - b) * amount), 0, 255);
+        return (r << 16) | (g << 8) | b;
+    }
+
+    private static int darkenRgb(int rgb, float amount) {
+        int r = (rgb >> 16) & 0xFF;
+        int g = (rgb >> 8) & 0xFF;
+        int b = rgb & 0xFF;
+        r = Mth.clamp(Math.round(r * (1.0f - amount)), 0, 255);
+        g = Mth.clamp(Math.round(g * (1.0f - amount)), 0, 255);
+        b = Mth.clamp(Math.round(b * (1.0f - amount)), 0, 255);
+        return (r << 16) | (g << 8) | b;
     }
 
     private static int lerpRgbColor(int colorStart, int colorEnd, float t) {
@@ -1052,7 +1111,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  容器点击、自动胸甲、全模式同步快捷栏选中框与瞬爆矿车逻辑
+    //  容器点击、自动胸甲、Trident Mace 激流监测与 Mode 5 瞬爆矿车逻辑
     // =========================================================================
 
     private void clickContainerSlot(Minecraft client, int syncId, int slotId, int button, ContainerInput inputType) {
@@ -1148,6 +1207,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (cfg.enabled1 && isPresetElytraMode(cfg.name1)) return true;
         if (cfg.enabled2 && isPresetElytraMode(cfg.name2)) return true;
         if (cfg.enabled3 && isPresetElytraMode(cfg.name3)) return true;
+        if (cfg.enabled4 && isPresetElytraMode(cfg.name4)) return true;
         return false;
     }
 
@@ -1176,10 +1236,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                 || stack.is(Items.DETECTOR_RAIL) || stack.is(Items.ACTIVATOR_RAIL);
     }
 
-    /**
-     * 统一通过 syncSlotToServer 同步更新本地快捷栏选中框（inv.setSelectedSlot）并发送数据包，
-     * 不加任何多余渲染，只在快捷栏真实呈现每一步格子切换。
-     */
     private void syncSlotToServer(Minecraft client, int slot) {
         if (slot < 0 || slot >= 9 || client.player == null) return;
         SlotSwapper.swapWithHotbar(slot);
@@ -1191,10 +1247,41 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
     }
 
+    private void checkTridentReleaseState(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null) return;
+
+        if (riptideBoostWindowTicks > 0) {
+            riptideBoostWindowTicks--;
+            if (player.onGround() && riptideBoostWindowTicks < 50) {
+                riptideBoostWindowTicks = 0;
+            }
+        }
+
+        if (!AttributeSwapConfig.INSTANCE.enabled4 || !client.mouseHandler.isMouseGrabbed()) {
+            wasHoldingTridentUse = false;
+            tridentHoldTicks = 0;
+            return;
+        }
+
+        boolean holdingTrident = player.getMainHandItem().is(Items.TRIDENT) || player.getOffhandItem().is(Items.TRIDENT);
+        boolean useDown = client.options.keyUse.isDown();
+        if (holdingTrident && useDown) {
+            wasHoldingTridentUse = true;
+            tridentHoldTicks++;
+        } else {
+            if (wasHoldingTridentUse && tridentHoldTicks >= 4) {
+                riptideBoostWindowTicks = 60;
+            }
+            wasHoldingTridentUse = false;
+            tridentHoldTicks = 0;
+        }
+    }
+
     private void checkBowReleaseTrigger(Minecraft client) {
         LocalPlayer player = client.player;
         if (player == null) return;
-        if (!AttributeSwapConfig.INSTANCE.enabled4 || !client.mouseHandler.isMouseGrabbed()) {
+        if (!AttributeSwapConfig.INSTANCE.enabled5 || !client.mouseHandler.isMouseGrabbed()) {
             wasHoldingBowUse = false;
             bowHoldTicks = 0;
             return;
@@ -1215,9 +1302,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
     }
 
-    /**
-     * Mode 4 瞬爆矿车：按 tick 依次在快捷栏切换 铁轨 -> TNT矿车 -> (点火) -> 归位，录屏可见每一步真实切换。
-     */
     private void executeInstaCart(Minecraft client, BlockHitResult blockHit, boolean fromBow) {
         LocalPlayer player = client.player;
         if (player == null || client.gameMode == null) return;
@@ -1290,7 +1374,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private int findRailSlot(Player player) {
-        int configured = AttributeSwapConfig.INSTANCE.railSlot4;
+        int configured = AttributeSwapConfig.INSTANCE.railSlot5;
         if (configured >= 1 && configured <= 9 && isRailItem(player.getInventory().getItem(configured - 1))) {
             return configured - 1;
         }
@@ -1301,7 +1385,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private int findTntMinecartSlot(Player player) {
-        int configured = AttributeSwapConfig.INSTANCE.tntCartSlot4;
+        int configured = AttributeSwapConfig.INSTANCE.tntCartSlot5;
         if (configured >= 1 && configured <= 9 && player.getInventory().getItem(configured - 1).is(Items.TNT_MINECART)) {
             return configured - 1;
         }
@@ -1335,9 +1419,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
     }
 
-    /**
-     * 保留原本自然延迟，并在 Spear 砸完重锤飞起后自动切回风弹（finalRestoreSlot），方便继续 Spear Dashing。
-     */
     private void tryStartCombo(Minecraft client) {
         if (supplyMode != 0) return;
         Player player = client.player;
@@ -1347,12 +1428,66 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (cfg.enabled1) { slotA = cfg.primarySlot1 - 1; slotB = cfg.secondarySlot1 - 1; }
         else if (cfg.enabled2) { slotA = cfg.primarySlot2 - 1; slotB = cfg.secondarySlot2 - 1; }
         else if (cfg.enabled3) { slotA = cfg.primarySlot3 - 1; slotB = cfg.secondarySlot3 - 1; }
+        else if (cfg.enabled4) { slotA = cfg.primarySlot4 - 1; slotB = cfg.secondarySlot4 - 1; }
         if (slotA < 0 || slotA >= 9) return;
 
         int currentSlot = player.getInventory().getSelectedSlot();
         ItemStack currentItem = player.getMainHandItem();
         ItemStack stackA = player.getInventory().getItem(slotA);
         ItemStack stackB = (slotB >= 0 && slotB < 9) ? player.getInventory().getItem(slotB) : ItemStack.EMPTY;
+
+        // =====================================================================
+        // Mode 3: 无需提前拿重锤蓄力 + 快捷栏明显可见切锤再切回剑！
+        // 1) 同一 Tick 0 延迟切重锤 -> 发出满蓄力破甲攻击（保留剑的高攻速冷却+重锤Breach IV）
+        // 2) 快捷栏光标在重锤停留 postAttackHoldTicks（可见切槽动效）后自动切回剑
+        // =====================================================================
+        if (cfg.enabled3) {
+            int swordSlot = isSwordOrAxe(stackA) ? slotA : (isSwordOrAxe(stackB) ? slotB : findSwordOrAxeSlot(player));
+            int maceSlot = stackB.is(Items.MACE) ? slotB : (stackA.is(Items.MACE) ? slotA : findMaceSlot(player));
+            if (maceSlot < 0 || swordSlot < 0) return;
+
+            int restoreWeaponSlot = (currentSlot == swordSlot || isSwordOrAxe(currentItem)) ? currentSlot : swordSlot;
+
+            // 消费掉原版默认左键，由我们精确控制 0 延迟切锤 + 攻击
+            while (client.options.keyAttack.consumeClick()) {}
+
+            // 同一 Tick 内立即切重锤并挥击（继承剑的满蓄力冷却 + 重锤破甲）
+            syncSlotToServer(client, maceSlot);
+            performRealAttack(client);
+
+            // 快捷栏在重锤上停留可见帧（默认 2 ticks），随后自动切回剑
+            attackSlot = maceSlot;
+            returnSlot = restoreWeaponSlot;
+            stageTimer = Math.max(1, cfg.postAttackHoldTicks);
+            comboStage = 2;
+            return;
+        }
+
+        // Mode 4: Trident Mace（三叉戟 + 重锤）
+        if (cfg.enabled4) {
+            int tridentSlot = stackA.is(Items.TRIDENT) ? slotA : (stackB.is(Items.TRIDENT) ? slotB : findTridentSlot(player));
+            int maceSlot = stackB.is(Items.MACE) ? slotB : (stackA.is(Items.MACE) ? slotA : findMaceSlot(player));
+            if (maceSlot < 0) return;
+
+            if (currentItem.is(Items.TRIDENT) && (riptideBoostWindowTicks > 0 || !player.onGround())) {
+                riptideBoostWindowTicks = 0;
+                syncSlotToServer(client, maceSlot);
+                attackSlot = maceSlot;
+                returnSlot = (tridentSlot >= 0) ? tridentSlot : currentSlot;
+                stageTimer = Math.max(1, cfg.postAttackHoldTicks);
+                comboStage = 2;
+                return;
+            }
+
+            if (tridentSlot >= 0 && tridentSlot != maceSlot) {
+                syncSlotToServer(client, maceSlot);
+                attackSlot = maceSlot;
+                returnSlot = tridentSlot;
+                stageTimer = Math.max(1, cfg.postAttackHoldTicks);
+                comboStage = 2;
+                return;
+            }
+        }
 
         if (currentItem.is(Items.MACE)) {
             if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) { syncSlotToServer(client, slotB); return; }
@@ -1375,7 +1510,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             if (followUpSlot >= 0 && followUpSlot < 9 && followUpSlot != spearSlot) {
                 attackSlot = spearSlot;
                 returnSlot = followUpSlot;
-                // 重锤砸完弹飞起来后，优先自动切回风弹方便继续空中 Spear Dashing
                 int windChargeSlot = findWindChargeSlot(player);
                 finalRestoreSlot = (windChargeSlot >= 0) ? windChargeSlot : currentSlot;
                 stageTimer = Math.max(1, cfg.attackDelayTicks);
@@ -1389,12 +1523,11 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (stackB.is(Items.MACE)) { targetMaceSlot = slotB; targetReturnSlot = slotA; }
         else if (stackA.is(Items.MACE)) { targetMaceSlot = slotA; targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot; }
 
-        while (client.options.keyAttack.consumeClick()) {}
         syncSlotToServer(client, targetMaceSlot);
         attackSlot = targetMaceSlot;
         returnSlot = targetReturnSlot;
-        stageTimer = Math.max(1, cfg.attackDelayTicks);
-        comboStage = 1;
+        stageTimer = Math.max(1, cfg.postAttackHoldTicks);
+        comboStage = 2;
     }
 
     private boolean isSpearItem(ItemStack stack) {
@@ -1406,6 +1539,27 @@ public class AttributeSwapMod implements ClientModInitializer {
     private int findWindChargeSlot(Player player) {
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getItem(i).is(Items.WIND_CHARGE)) return i;
+        }
+        return -1;
+    }
+
+    private int findTridentSlot(Player player) {
+        for (int i = 0; i < 9; i++) {
+            if (player.getInventory().getItem(i).is(Items.TRIDENT)) return i;
+        }
+        return -1;
+    }
+
+    private int findMaceSlot(Player player) {
+        for (int i = 0; i < 9; i++) {
+            if (player.getInventory().getItem(i).is(Items.MACE)) return i;
+        }
+        return -1;
+    }
+
+    private int findSwordOrAxeSlot(Player player) {
+        for (int i = 0; i < 9; i++) {
+            if (isSwordOrAxe(player.getInventory().getItem(i))) return i;
         }
         return -1;
     }
@@ -1428,13 +1582,13 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private void onPresetToggled(Minecraft client, String presetName, boolean enabled, boolean exclusiveGroup,
-                                 boolean swappedOrRestored, boolean closedMode4) {
+                                 boolean swappedOrRestored, boolean closedMode5) {
         if (exclusiveGroup) resetCombo();
         AttributeSwapConfig.save();
         sendEnabledState();
         if (client.player != null) {
             String displayName = (presetName == null || presetName.isBlank()) ? "未命名预设" : presetName;
-            String suffix = closedMode4 ? "（已自动关闭TNT矿车并退回鞘翅/金苹果/金胡萝卜）" : "";
+            String suffix = closedMode5 ? "（已自动关闭TNT矿车并退回鞘翅/金苹果/金胡萝卜）" : "";
             String equipTip = "";
             if (swappedOrRestored) {
                 equipTip = enabled ? " §e[已同步配装]" : " §b[已恢复默认配装]";
@@ -1451,13 +1605,14 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (toggleKey2 != null) toggleKey2.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key2));
         if (toggleKey3 != null) toggleKey3.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key3));
         if (toggleKey4 != null) toggleKey4.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key4));
+        if (toggleKey5 != null) toggleKey5.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key5));
         if (emergencySupplyKey != null) emergencySupplyKey.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.emergencyKey));
         KeyMapping.resetMapping();
     }
 
     public static void sendEnabledState() {
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
-        boolean anyEnabled = cfg.enabled1 || cfg.enabled2 || cfg.enabled3 || cfg.enabled4;
+        boolean anyEnabled = cfg.enabled1 || cfg.enabled2 || cfg.enabled3 || cfg.enabled4 || cfg.enabled5;
         if (ClientPlayNetworking.canSend(AttributeSwapEnabledPayload.TYPE)) {
             ClientPlayNetworking.send(new AttributeSwapEnabledPayload(anyEnabled));
         }
