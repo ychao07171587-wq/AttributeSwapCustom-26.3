@@ -40,7 +40,6 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.lang.reflect.Method;
-import java.util.List;
 import java.util.function.Predicate;
 
 public class AttributeSwapMod implements ClientModInitializer {
@@ -55,6 +54,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static int stageTimer = 0;
     private static int attackSlot = -1;
     private static int returnSlot = -1;
+    private static int finalRestoreSlot = -1;
     private static boolean wasAttackDown = false;
 
     private static boolean wasUseDown = false;
@@ -62,9 +62,12 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static boolean pendingWindChargeUse = false;
     private static final int DOUBLE_CLICK_WINDOW_TICKS = 12;
 
+    // Mode 4 瞬爆矿车按 tick 依次切换（录屏可见每一步切换过程，不 0-tick 瞬跳）
     private static int tntCartStage = 0;
     private static int tntStageTimer = 0;
     private static int tntOriginalSlot = -1;
+    private static BlockHitResult pendingTntBlockHit = null;
+    private static boolean pendingTntFromBow = false;
 
     private static boolean wasHoldingBowUse = false;
     private static int bowHoldTicks = 0;
@@ -78,7 +81,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static int supplySwappedBackpackSlot = -1;
     private static int alertCooldownTicks = 0;
 
-    // 迷你头顶跟随血条 HUD 状态
+    // 迷你头顶跟随血条 HUD 状态（支持 Player 与 Mob 独立自定义距离）
     private static LivingEntity hudTrackedTarget = null;
     private static float displayedHealthRatio = 1.0f;
     private static float damageTrailRatio = 1.0f;
@@ -194,7 +197,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             tickEmergencyAlertAndSupply(client);
             checkAutoChestplateOnGround(client);
             checkBowReleaseTrigger(client);
-            tickNaturalReturn(client);
+            tickTntCartSequence(client);
 
             if (pearlDoubleClickTimer > 0) pearlDoubleClickTimer--;
 
@@ -205,6 +208,7 @@ public class AttributeSwapMod implements ClientModInitializer {
                 }
             }
 
+            // 保留原本自然延迟，且每一步切换都在底部快捷栏清晰可见
             if (comboStage == 1) {
                 if (stageTimer > 0) stageTimer--;
                 if (stageTimer <= 0) {
@@ -219,6 +223,7 @@ public class AttributeSwapMod implements ClientModInitializer {
                     }
                 }
             } else if (comboStage == 3) {
+                // Spear -> Mace 自然延迟切换，砸完重锤后进入第 4 阶段自动切回风弹方便起飞继续 Spear Dashing
                 if (stageTimer > 0) stageTimer--;
                 if (stageTimer <= 0) {
                     if (returnSlot >= 0) {
@@ -226,6 +231,21 @@ public class AttributeSwapMod implements ClientModInitializer {
                         if (client.player.getInventory().getItem(returnSlot).is(Items.MACE)) {
                             performRealAttack(client);
                         }
+                    }
+                    int holdTicks = Math.max(1, cfg.postAttackHoldTicks);
+                    if (finalRestoreSlot >= 0 && finalRestoreSlot != returnSlot) {
+                        comboStage = 4;
+                        stageTimer = holdTicks;
+                    } else {
+                        resetCombo();
+                    }
+                }
+            } else if (comboStage == 4) {
+                // 重锤砸完飞起后，自动切回风弹栏位，方便继续空中风弹接 Spear Dashing
+                if (stageTimer > 0) stageTimer--;
+                if (stageTimer <= 0) {
+                    if (finalRestoreSlot >= 0) {
+                        syncSlotToServer(client, finalRestoreSlot);
                     }
                     resetCombo();
                 }
@@ -254,19 +274,16 @@ public class AttributeSwapMod implements ClientModInitializer {
                 || (targetMode == 3 && cfg.enabled3);
         boolean nextState = !wasActive;
 
-        // Mode 1 / 2 / 3 互斥
         cfg.enabled1 = (targetMode == 1) && nextState;
         cfg.enabled2 = (targetMode == 2) && nextState;
         cfg.enabled3 = (targetMode == 3) && nextState;
 
-        // 唯一冲突规则：Mode 4 可以和 Mode 1 & 3 共存；但只要开启 Mode 2，Mode 4 必须关闭！
         boolean closedMode4 = false;
         if (nextState && targetMode == 2 && cfg.enabled4) {
             cfg.enabled4 = false;
             closedMode4 = true;
         }
 
-        // 先按最高优先级把所有不受当前活跃模式占用的格子还原为默认 PvP 配装
         boolean changed = syncHotbarToDefaultAndActiveModes(client);
 
         if (nextState && !isPresetElytraMode(getPresetName(targetMode))) {
@@ -284,7 +301,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         boolean nextState = !cfg.enabled4;
         cfg.enabled4 = nextState;
 
-        // 如果开着 Mode 2 时强行开启 Mode 4，则关闭 Mode 2
         if (nextState && cfg.enabled2) {
             cfg.enabled2 = false;
         }
@@ -444,8 +460,16 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  迷你头顶跟随血条 + 护甲细条 + 材质外发光边框 HUD（投影到目标头顶 3D 位置）
+    //  迷你头顶跟随血条 HUD（Player 与普通生物独立可自定义距离）
     // =========================================================================
+
+    private static double getMaxAllowedHudDistance(LivingEntity entity) {
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+        if (entity instanceof Player) {
+            return Math.max(1.0, cfg.playerHealthBarRange);
+        }
+        return Math.max(1.0, cfg.mobHealthBarRange);
+    }
 
     private void updateHudTrackedTarget(Minecraft client) {
         LocalPlayer player = client.player;
@@ -454,7 +478,10 @@ public class AttributeSwapMod implements ClientModInitializer {
             return;
         }
 
-        LivingEntity aimed = findBestTargetNearCrosshair(client, player, 24.0);
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+        double maxSearchDist = Math.max(Math.max(1.0, cfg.playerHealthBarRange), Math.max(1.0, cfg.mobHealthBarRange));
+
+        LivingEntity aimed = findDirectTargetWithSeparateRanges(client, player, maxSearchDist);
         if (aimed != null) {
             if (hudTrackedTarget != aimed) {
                 hudTrackedTarget = aimed;
@@ -462,10 +489,15 @@ public class AttributeSwapMod implements ClientModInitializer {
                 displayedHealthRatio = initRatio;
                 damageTrailRatio = initRatio;
             }
-            hudHoldTicks = 30;
+            hudHoldTicks = 12;
         } else if (hudHoldTicks > 0) {
             hudHoldTicks--;
-            if (hudHoldTicks == 0 || hudTrackedTarget == null || !hudTrackedTarget.isAlive() || hudTrackedTarget.isRemoved()) {
+            double allowedDist = (hudTrackedTarget != null) ? getMaxAllowedHudDistance(hudTrackedTarget) : 0.0;
+            if (hudHoldTicks == 0
+                    || hudTrackedTarget == null
+                    || !hudTrackedTarget.isAlive()
+                    || hudTrackedTarget.isRemoved()
+                    || player.distanceToSqr(hudTrackedTarget) > (allowedDist + 0.5) * (allowedDist + 0.5)) {
                 hudTrackedTarget = null;
             }
         } else {
@@ -473,53 +505,39 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
     }
 
-    private LivingEntity findBestTargetNearCrosshair(Minecraft client, LocalPlayer player, double maxDistance) {
+    private LivingEntity findDirectTargetWithSeparateRanges(Minecraft client, LocalPlayer player, double maxSearchDistance) {
         if (client.hitResult instanceof EntityHitResult directHit
                 && directHit.getEntity() instanceof LivingEntity living
                 && isValidHudTarget(player, living)) {
-            return living;
+            double allowed = getMaxAllowedHudDistance(living);
+            if (player.distanceToSqr(living) <= allowed * allowed) {
+                return living;
+            }
         }
 
         Vec3 eyePos = player.getEyePosition(1.0f);
         Vec3 lookVec = player.getViewVector(1.0f).normalize();
-        Vec3 endPos = eyePos.add(lookVec.scale(maxDistance));
-        AABB searchBox = player.getBoundingBox().expandTowards(lookVec.scale(maxDistance)).inflate(2.5);
+        Vec3 endPos = eyePos.add(lookVec.scale(maxSearchDistance));
+        AABB searchBox = player.getBoundingBox().expandTowards(lookVec.scale(maxSearchDistance)).inflate(0.5);
 
         EntityHitResult rayHit = ProjectileUtil.getEntityHitResult(
                 player,
                 eyePos,
                 endPos,
                 searchBox,
-                e -> e instanceof LivingEntity living && isValidHudTarget(player, living),
-                maxDistance * maxDistance
+                e -> {
+                    if (!(e instanceof LivingEntity living) || !isValidHudTarget(player, living)) {
+                        return false;
+                    }
+                    double allowed = getMaxAllowedHudDistance(living);
+                    return player.distanceToSqr(living) <= allowed * allowed;
+                },
+                maxSearchDistance * maxSearchDistance
         );
         if (rayHit != null && rayHit.getEntity() instanceof LivingEntity living) {
             return living;
         }
-
-        LivingEntity bestCandidate = null;
-        double bestScore = Double.MAX_VALUE;
-        List<Entity> nearby = client.level.getEntities(player, searchBox,
-                e -> e instanceof LivingEntity living && isValidHudTarget(player, living));
-
-        for (Entity entity : nearby) {
-            LivingEntity living = (LivingEntity) entity;
-            Vec3 targetCenter = living.getBoundingBox().getCenter();
-            Vec3 toTarget = targetCenter.subtract(eyePos);
-            double dist = toTarget.length();
-            if (dist < 0.1 || dist > maxDistance) continue;
-
-            double dot = lookVec.dot(toTarget.normalize());
-            if (dot >= 0.866 && player.hasLineOfSight(living)) {
-                double anglePenalty = (1.0 - dot) * 45.0;
-                double score = anglePenalty + dist * 0.25;
-                if (score < bestScore) {
-                    bestScore = score;
-                    bestCandidate = living;
-                }
-            }
-        }
-        return bestCandidate;
+        return null;
     }
 
     private boolean isValidHudTarget(LocalPlayer player, LivingEntity living) {
@@ -536,6 +554,9 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (!hudTrackedTarget.isAlive() || hudTrackedTarget.isRemoved()) return;
 
         LivingEntity target = hudTrackedTarget;
+        double allowedDist = getMaxAllowedHudDistance(target);
+        if (client.player.distanceToSqr(target) > (allowedDist + 0.5) * (allowedDist + 0.5)) return;
+
         float partialTick = deltaTracker.getGameTimeDeltaPartialTick(true);
 
         double targetX = Mth.lerp(partialTick, target.xo, target.getX());
@@ -563,9 +584,8 @@ public class AttributeSwapMod implements ClientModInitializer {
             damageTrailRatio = Mth.lerp(0.09f, damageTrailRatio, displayedHealthRatio);
         }
 
-        // 迷你紧凑血条：基础 42x4 像素，随距离自适应缩放，不遮挡 PvP 准星
-        float distScale = Mth.clamp(5.2f / Math.max(2.5f, distance), 0.72f, 1.12f);
-        int barWidth = Math.max(32, Math.round(42 * distScale));
+        float distScale = Mth.clamp(5.0f / Math.max(2.5f, distance), 0.78f, 1.12f);
+        int barWidth = Math.max(34, Math.round(42 * distScale));
         int barHeight = Math.max(3, Math.round(4 * distScale));
 
         int barX = Math.round(screenX - barWidth / 2.0f);
@@ -1032,7 +1052,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  容器点击、自动胸甲、连招执行与瞬爆矿车逻辑
+    //  容器点击、自动胸甲、全模式同步快捷栏选中框与瞬爆矿车逻辑
     // =========================================================================
 
     private void clickContainerSlot(Minecraft client, int syncId, int slotId, int button, ContainerInput inputType) {
@@ -1156,11 +1176,18 @@ public class AttributeSwapMod implements ClientModInitializer {
                 || stack.is(Items.DETECTOR_RAIL) || stack.is(Items.ACTIVATOR_RAIL);
     }
 
+    /**
+     * 统一通过 syncSlotToServer 同步更新本地快捷栏选中框（inv.setSelectedSlot）并发送数据包，
+     * 不加任何多余渲染，只在快捷栏真实呈现每一步格子切换。
+     */
     private void syncSlotToServer(Minecraft client, int slot) {
-        if (slot < 0 || slot >= 9) return;
+        if (slot < 0 || slot >= 9 || client.player == null) return;
         SlotSwapper.swapWithHotbar(slot);
-        if (client.getConnection() != null) {
-            client.getConnection().send(new ServerboundSetCarriedItemPacket(slot));
+        if (client.player.getInventory().getSelectedSlot() != slot) {
+            client.player.getInventory().setSelectedSlot(slot);
+            if (client.getConnection() != null) {
+                client.getConnection().send(new ServerboundSetCarriedItemPacket(slot));
+            }
         }
     }
 
@@ -1188,6 +1215,9 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
     }
 
+    /**
+     * Mode 4 瞬爆矿车：按 tick 依次在快捷栏切换 铁轨 -> TNT矿车 -> (点火) -> 归位，录屏可见每一步真实切换。
+     */
     private void executeInstaCart(Minecraft client, BlockHitResult blockHit, boolean fromBow) {
         LocalPlayer player = client.player;
         if (player == null || client.gameMode == null) return;
@@ -1197,33 +1227,20 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (railSlot < 0 || cartSlot < 0) return;
 
         tntOriginalSlot = player.getInventory().getSelectedSlot();
+        pendingTntBlockHit = blockHit;
+        pendingTntFromBow = fromBow;
 
         syncSlotToServer(client, railSlot);
         client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
 
-        BlockPos railPos = blockHit.getBlockPos().relative(blockHit.getDirection());
-        BlockHitResult railCenterHit = new BlockHitResult(
-                Vec3.atCenterOf(railPos),
-                Direction.UP,
-                railPos,
-                false
-        );
-        syncSlotToServer(client, cartSlot);
-        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, railCenterHit);
-
-        if (fromBow) {
-            tntCartStage = 1;
-            tntStageTimer = 2;
-        } else {
-            tntCartStage = 2;
-            tntStageTimer = 1;
-        }
+        tntCartStage = 1;
+        tntStageTimer = 1;
     }
 
-    private void tickNaturalReturn(Minecraft client) {
+    private void tickTntCartSequence(Minecraft client) {
         if (tntCartStage == 0) return;
         LocalPlayer player = client.player;
-        if (player == null || client.gameMode == null) {
+        if (player == null || client.gameMode == null || pendingTntBlockHit == null) {
             resetTntCartState();
             return;
         }
@@ -1234,15 +1251,32 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
 
         if (tntCartStage == 1) {
-            syncSlotToServer(client, tntOriginalSlot);
-            resetTntCartState();
+            int cartSlot = findTntMinecartSlot(player);
+            if (cartSlot >= 0) {
+                syncSlotToServer(client, cartSlot);
+                BlockPos railPos = pendingTntBlockHit.getBlockPos().relative(pendingTntBlockHit.getDirection());
+                BlockHitResult railCenterHit = new BlockHitResult(
+                        Vec3.atCenterOf(railPos),
+                        Direction.UP,
+                        railPos,
+                        false
+                );
+                client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, railCenterHit);
+            }
+            tntCartStage = pendingTntFromBow ? 3 : 2;
+            tntStageTimer = 1;
         } else if (tntCartStage == 2) {
             int igniterSlot = findIgniterSlot(player);
             if (igniterSlot >= 0 && client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
                 syncSlotToServer(client, igniterSlot);
                 client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
             }
-            syncSlotToServer(client, tntOriginalSlot);
+            tntCartStage = 3;
+            tntStageTimer = 1;
+        } else if (tntCartStage == 3) {
+            if (tntOriginalSlot >= 0) {
+                syncSlotToServer(client, tntOriginalSlot);
+            }
             resetTntCartState();
         }
     }
@@ -1251,6 +1285,8 @@ public class AttributeSwapMod implements ClientModInitializer {
         tntCartStage = 0;
         tntStageTimer = 0;
         tntOriginalSlot = -1;
+        pendingTntBlockHit = null;
+        pendingTntFromBow = false;
     }
 
     private int findRailSlot(Player player) {
@@ -1299,6 +1335,9 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
     }
 
+    /**
+     * 保留原本自然延迟，并在 Spear 砸完重锤飞起后自动切回风弹（finalRestoreSlot），方便继续 Spear Dashing。
+     */
     private void tryStartCombo(Minecraft client) {
         if (supplyMode != 0) return;
         Player player = client.player;
@@ -1336,6 +1375,9 @@ public class AttributeSwapMod implements ClientModInitializer {
             if (followUpSlot >= 0 && followUpSlot < 9 && followUpSlot != spearSlot) {
                 attackSlot = spearSlot;
                 returnSlot = followUpSlot;
+                // 重锤砸完弹飞起来后，优先自动切回风弹方便继续空中 Spear Dashing
+                int windChargeSlot = findWindChargeSlot(player);
+                finalRestoreSlot = (windChargeSlot >= 0) ? windChargeSlot : currentSlot;
                 stageTimer = Math.max(1, cfg.attackDelayTicks);
                 comboStage = 3;
             }
@@ -1378,7 +1420,11 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private void resetCombo() {
-        comboStage = 0; stageTimer = 0; attackSlot = -1; returnSlot = -1;
+        comboStage = 0;
+        stageTimer = 0;
+        attackSlot = -1;
+        returnSlot = -1;
+        finalRestoreSlot = -1;
     }
 
     private void onPresetToggled(Minecraft client, String presetName, boolean enabled, boolean exclusiveGroup,
