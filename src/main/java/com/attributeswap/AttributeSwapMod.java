@@ -8,7 +8,6 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
-import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -39,9 +38,6 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
-import org.joml.Matrix4f;
-import org.joml.Quaternionf;
-import org.joml.Vector4f;
 
 import java.lang.reflect.Method;
 import java.util.List;
@@ -271,7 +267,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
 
         // 先按最高优先级把所有不受当前活跃模式占用的格子还原为默认 PvP 配装
-        // （如果 Mode 4 刚被关掉，这里会自动把 3号格鞘翅、6号格金苹果、7号格金胡萝卜退回快捷栏）
         boolean changed = syncHotbarToDefaultAndActiveModes(client);
 
         if (nextState && !isPresetElytraMode(getPresetName(targetMode))) {
@@ -302,14 +297,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         onPresetToggled(client, cfg.name4, nextState, false, changed, false);
     }
 
-    /**
-     * 核心配装同步器：
-     * 1. 默认配装拥有最高优先级（1剑、2烟花、3鞘翅、4矛、5珍珠、6金苹果、7金胡萝卜、8重锤、9风弹）。
-     * 2. 每个模式只检查自己真正需要的核心物品是否已在快捷栏中：
-     *    - 已在快捷栏目标位置（或已在快捷栏任一格）时绝不乱换；
-     *    - Mode 4 开启时，把 3号格(鞘翅)->弓，6号格(金苹果)->铁轨，7号格(金胡萝卜)->TNT矿车；
-     *    - Mode 4 关闭（含开启 Mode 2 导致关闭）时，立刻把 3号格鞘翅、6号格金苹果、7号格金胡萝卜退回原位。
-     */
     private boolean syncHotbarToDefaultAndActiveModes(Minecraft client) {
         LocalPlayer player = client.player;
         if (player == null || client.gameMode == null || !client.mouseHandler.isMouseGrabbed()) return false;
@@ -317,27 +304,22 @@ public class AttributeSwapMod implements ClientModInitializer {
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
         boolean changed = false;
 
-        // 决定 0~8 每个快捷栏位当前应该放什么（默认以默认 PvP 配装为最高优先级）
-        // 默认: 0:剑, 1:烟花, 2:鞘翅, 3:矛, 4:珍珠, 5:金苹果, 6:金胡萝卜, 7:重锤, 8:风弹
         boolean mode4Active = cfg.enabled4;
 
-        // 1. 先处理 3号格(index 2)、6号格(index 5)、7号格(index 6) —— 这是 Mode 4 与默认配装的唯一变动区
-        int bowSlot = (cfg.bowSlot4 >= 1 && cfg.bowSlot4 <= 9) ? (cfg.bowSlot4 - 1) : 2;       // 默认第3格(index 2)
-        int railSlot = (cfg.railSlot4 >= 1 && cfg.railSlot4 <= 9) ? (cfg.railSlot4 - 1) : 5;    // 默认第6格(index 5)
-        int cartSlot = (cfg.tntCartSlot4 >= 1 && cfg.tntCartSlot4 <= 9) ? (cfg.tntCartSlot4 - 1) : 6; // 默认第7格(index 6)
+        int bowSlot = (cfg.bowSlot4 >= 1 && cfg.bowSlot4 <= 9) ? (cfg.bowSlot4 - 1) : 2;
+        int railSlot = (cfg.railSlot4 >= 1 && cfg.railSlot4 <= 9) ? (cfg.railSlot4 - 1) : 5;
+        int cartSlot = (cfg.tntCartSlot4 >= 1 && cfg.tntCartSlot4 <= 9) ? (cfg.tntCartSlot4 - 1) : 6;
 
         if (mode4Active) {
             changed |= ensureItemInSlotFromBackpack(client, bowSlot, s -> s.is(Items.BOW));
             changed |= ensureItemInSlotFromBackpack(client, railSlot, this::isRailItem);
             changed |= ensureItemInSlotFromBackpack(client, cartSlot, s -> s.is(Items.TNT_MINECART));
         } else {
-            // Mode 4 未开启（或开启 Mode 2 把 Mode 4 关掉了）：把这三格恢复为 默认配装（鞘翅、金苹果、金胡萝卜）
             changed |= restoreDefaultSlotIfNotOccupied(client, 2, Items.ELYTRA);
             changed |= restoreDefaultSlotIfNotOccupied(client, 5, Items.GOLDEN_APPLE);
             changed |= restoreDefaultSlotIfNotOccupied(client, 6, Items.GOLDEN_CARROT);
         }
 
-        // 2. 保护核心战斗武器：只有当默认位置缺少该武器时，才从背包补回，绝不把已在快捷栏的武器顶进背包
         changed |= restoreDefaultSlotIfNotOccupied(client, 0, Items.NETHERITE_SWORD); // 1格: 剑
         changed |= restoreDefaultSlotIfNotOccupied(client, 1, Items.FIREWORK_ROCKET); // 2格: 烟花
         changed |= restoreDefaultSlotIfNotOccupied(client, 3, Items.NETHERITE_SPEAR); // 4格: 矛
@@ -345,7 +327,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         changed |= restoreDefaultSlotIfNotOccupied(client, 7, Items.MACE);            // 8格: 重锤
         changed |= restoreDefaultSlotIfNotOccupied(client, 8, Items.WIND_CHARGE);     // 9格: 风弹
 
-        // 3. 如果用户在配置里把 Mode 1/2/3 的主/副槽改到了非默认格，且快捷栏里目前没有该模式所需武器，才从背包补充
         if (cfg.enabled1) {
             changed |= ensureModeWeaponsAvailable(client, 1);
         } else if (cfg.enabled2) {
@@ -357,10 +338,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         return changed;
     }
 
-    /**
-     * 若目标格当前不是 Mode 4 占用的格子，则检查它是否符合默认物品；
-     * 若不在该格（例如被之前切乱顶进了背包），从背包找回并放回该默认格。
-     */
     private boolean restoreDefaultSlotIfNotOccupied(Minecraft client, int defaultSlot, Item defaultItem) {
         LocalPlayer player = client.player;
         if (player == null) return false;
@@ -378,17 +355,12 @@ public class AttributeSwapMod implements ClientModInitializer {
         Inventory inv = player.getInventory();
         ItemStack current = inv.getItem(defaultSlot);
         if (current.is(defaultItem)) {
-            return false; // 已经在默认格里了，直接保留，绝不乱动
+            return false;
         }
 
-        // 若该物品在快捷栏的其他格子里，不盲目打乱；只有它在背包(9~35)里时才把它换回默认格
         return ensureItemInSlotFromBackpack(client, defaultSlot, s -> s.is(defaultItem));
     }
 
-    /**
-     * 检查对应 Mode 所需的核心物品是否已经在快捷栏(0~8)里了：
-     * 只要快捷栏里已经有了，就完全不动它（保护默认配装）；只有快捷栏完全没有时才从背包调入配置槽。
-     */
     private boolean ensureModeWeaponsAvailable(Minecraft client, int modeIndex) {
         LocalPlayer player = client.player;
         if (player == null) return false;
@@ -397,7 +369,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         boolean changed = false;
 
         if (modeIndex == 1) {
-            // Mode 1 需要: 矛 + 重锤
             if (findInHotbar(inv, this::isSpearItem) < 0) {
                 int slotA = Mth.clamp(cfg.primarySlot1 - 1, 0, 8);
                 changed |= ensureItemInSlotFromBackpack(client, slotA, this::isSpearItem);
@@ -407,7 +378,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                 changed |= ensureItemInSlotFromBackpack(client, slotB, s -> s.is(Items.MACE));
             }
         } else if (modeIndex == 2) {
-            // Mode 2 需要: 鞘翅 + 重锤
             if (findInHotbar(inv, s -> s.is(Items.ELYTRA)) < 0 && !player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA)) {
                 int slotA = Mth.clamp(cfg.primarySlot2 - 1, 0, 8);
                 changed |= ensureItemInSlotFromBackpack(client, slotA, s -> s.is(Items.ELYTRA));
@@ -417,7 +387,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                 changed |= ensureItemInSlotFromBackpack(client, slotB, s -> s.is(Items.MACE));
             }
         } else if (modeIndex == 3) {
-            // Mode 3 需要: 剑/斧 + 重锤
             if (findInHotbar(inv, this::isSwordOrAxe) < 0) {
                 int slotA = Mth.clamp(cfg.primarySlot3 - 1, 0, 8);
                 changed |= ensureItemInSlotFromBackpack(client, slotA, this::isSwordOrAxe);
@@ -576,7 +545,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         int screenWidth = graphics.guiWidth();
         int screenHeight = graphics.guiHeight();
 
-        float[] projected = projectWorldToScreen(client, targetX, targetY, targetZ, screenWidth, screenHeight);
+        float[] projected = projectWorldToScreen(client, targetX, targetY, targetZ, screenWidth, screenHeight, partialTick);
         if (projected == null) return;
 
         float screenX = projected[0];
@@ -658,38 +627,46 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private static float[] projectWorldToScreen(Minecraft client, double worldX, double worldY, double worldZ,
-                                                int screenWidth, int screenHeight) {
-        Camera camera = client.gameRenderer.getMainCamera();
-        Vec3 camPos = camera.position();
+                                                int screenWidth, int screenHeight, float partialTick) {
+        LocalPlayer player = client.player;
+        if (player == null) return null;
+
+        Vec3 camPos = player.getEyePosition(partialTick);
 
         double dx = worldX - camPos.x;
         double dy = worldY - camPos.y;
         double dz = worldZ - camPos.z;
         float distance = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
 
-        double fovDegrees = client.options.fov().get();
-        if (client.player != null && client.player.isScoping()) {
-            fovDegrees *= 0.1;
+        Vec3 forward = player.getViewVector(partialTick).normalize();
+        Vec3 worldUp = new Vec3(0.0, 1.0, 0.0);
+        Vec3 right = forward.cross(worldUp);
+        if (right.lengthSqr() < 1.0E-6) {
+            right = new Vec3(1.0, 0.0, 0.0);
+        } else {
+            right = right.normalize();
         }
-        float fovRad = (float) Math.toRadians(fovDegrees);
-        float aspect = (float) screenWidth / Math.max(1.0f, (float) screenHeight);
+        Vec3 up = right.cross(forward).normalize();
 
-        Matrix4f projMatrix = new Matrix4f().perspective(fovRad, aspect, 0.05f, 1000.0f);
-        Matrix4f viewMatrix = new Matrix4f().rotation(camera.rotation().conjugate(new Quaternionf()));
-
-        Vector4f pos = new Vector4f((float) dx, (float) dy, (float) dz, 1.0f);
-        viewMatrix.transform(pos);
-        projMatrix.transform(pos);
-
-        if (pos.w <= 0.001f) {
+        double zCam = dx * forward.x + dy * forward.y + dz * forward.z;
+        if (zCam <= 0.05) {
             return null;
         }
+        double xCam = dx * right.x + dy * right.y + dz * right.z;
+        double yCam = dx * up.x + dy * up.y + dz * up.z;
 
-        float ndcX = pos.x / pos.w;
-        float ndcY = pos.y / pos.w;
+        double fovDegrees = client.options.fov().get();
+        if (player.isScoping()) {
+            fovDegrees *= 0.1;
+        }
+        double tanHalfFov = Math.tan(Math.toRadians(fovDegrees * 0.5));
+        double aspect = (double) screenWidth / Math.max(1.0, (double) screenHeight);
 
-        float sx = (ndcX + 1.0f) * 0.5f * screenWidth;
-        float sy = (1.0f - ndcY) * 0.5f * screenHeight;
+        double ndcX = xCam / (zCam * tanHalfFov * aspect);
+        double ndcY = yCam / (zCam * tanHalfFov);
+
+        float sx = (float) ((ndcX + 1.0) * 0.5 * screenWidth);
+        float sy = (float) ((1.0 - ndcY) * 0.5 * screenHeight);
         return new float[]{sx, sy, distance};
     }
 
