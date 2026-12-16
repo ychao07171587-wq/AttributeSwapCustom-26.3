@@ -41,7 +41,7 @@ public class ModMenuIntegration implements ModMenuApi {
                     .setDefaultValue(false).setSaveConsumer(val -> cfg.enabled1 = val).build());
             modes.addEntry(entryBuilder.startStrField(Component.literal("Mode 1 名称"), cfg.name1)
                     .setDefaultValue("Spear Mace").setSaveConsumer(val -> cfg.name1 = val).build());
-            modes.addEntry(entryBuilder.fillKeybindingField(Component.literal("Mode 1 快捷键"),
+            modes.addEntry(entryBuilder.startKeyCodeField(Component.literal("Mode 1 快捷键"),
                             InputConstants.Type.KEYBOARD.getOrCreate(cfg.key1))
                     .setDefaultValue(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_G))
                     .setKeySaveConsumer(key -> cfg.key1 = key.getValue()).build());
@@ -55,7 +55,7 @@ public class ModMenuIntegration implements ModMenuApi {
                     .setDefaultValue(false).setSaveConsumer(val -> cfg.enabled2 = val).build());
             modes.addEntry(entryBuilder.startStrField(Component.literal("Mode 2 名称"), cfg.name2)
                     .setDefaultValue("Elytra Mace").setSaveConsumer(val -> cfg.name2 = val).build());
-            modes.addEntry(entryBuilder.fillKeybindingField(Component.literal("Mode 2 快捷键"),
+            modes.addEntry(entryBuilder.startKeyCodeField(Component.literal("Mode 2 快捷键"),
                             InputConstants.Type.KEYBOARD.getOrCreate(cfg.key2))
                     .setDefaultValue(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_H))
                     .setKeySaveConsumer(key -> cfg.key2 = key.getValue()).build());
@@ -69,7 +69,7 @@ public class ModMenuIntegration implements ModMenuApi {
                     .setDefaultValue(false).setSaveConsumer(val -> cfg.enabled3 = val).build());
             modes.addEntry(entryBuilder.startStrField(Component.literal("Mode 3 名称"), cfg.name3)
                     .setDefaultValue("Breach Sword Mace").setSaveConsumer(val -> cfg.name3 = val).build());
-            modes.addEntry(entryBuilder.fillKeybindingField(Component.literal("Mode 3 快捷键"),
+            modes.addEntry(entryBuilder.startKeyCodeField(Component.literal("Mode 3 快捷键"),
                             InputConstants.Type.KEYBOARD.getOrCreate(cfg.key3))
                     .setDefaultValue(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_J))
                     .setKeySaveConsumer(key -> cfg.key3 = key.getValue()).build());
@@ -83,7 +83,7 @@ public class ModMenuIntegration implements ModMenuApi {
                     .setDefaultValue(false).setSaveConsumer(val -> cfg.enabled4 = val).build());
             modes.addEntry(entryBuilder.startStrField(Component.literal("Mode 4 名称"), cfg.name4)
                     .setDefaultValue("Trident Mace").setSaveConsumer(val -> cfg.name4 = val).build());
-            modes.addEntry(entryBuilder.fillKeybindingField(Component.literal("Mode 4 快捷键"),
+            modes.addEntry(entryBuilder.startKeyCodeField(Component.literal("Mode 4 快捷键"),
                             InputConstants.Type.KEYBOARD.getOrCreate(cfg.key4))
                     .setDefaultValue(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_K))
                     .setKeySaveConsumer(key -> cfg.key4 = key.getValue()).build());
@@ -98,7 +98,7 @@ public class ModMenuIntegration implements ModMenuApi {
                     .setDefaultValue(false).setSaveConsumer(val -> cfg.enabled5 = val).build());
             tntCategory.addEntry(entryBuilder.startStrField(Component.literal("Mode 5 名称"), cfg.name5)
                     .setDefaultValue("Insta-Cart").setSaveConsumer(val -> cfg.name5 = val).build());
-            tntCategory.addEntry(entryBuilder.fillKeybindingField(Component.literal("Mode 5 快捷键"),
+            tntCategory.addEntry(entryBuilder.startKeyCodeField(Component.literal("Mode 5 快捷键"),
                             InputConstants.Type.KEYBOARD.getOrCreate(cfg.key5))
                     .setDefaultValue(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_L))
                     .setKeySaveConsumer(key -> cfg.key5 = key.getValue()).build());
@@ -120,7 +120,7 @@ public class ModMenuIntegration implements ModMenuApi {
 
             hudAndSupply.addEntry(entryBuilder.startBooleanToggle(Component.literal("开启低耐久/残血屏幕预警"), cfg.emergencyAlertEnabled)
                     .setDefaultValue(true).setSaveConsumer(val -> cfg.emergencyAlertEnabled = val).build());
-            hudAndSupply.addEntry(entryBuilder.fillKeybindingField(Component.literal("应急补给快捷键"),
+            hudAndSupply.addEntry(entryBuilder.startKeyCodeField(Component.literal("应急补给快捷键"),
                             InputConstants.Type.KEYBOARD.getOrCreate(cfg.emergencyKey))
                     .setDefaultValue(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_R))
                     .setKeySaveConsumer(key -> cfg.emergencyKey = key.getValue()).build());
