@@ -3,9 +3,7 @@
   "minVersion": "0.8",
   "package": "com.attributeswap.mixin",
   "compatibilityLevel": "JAVA_21",
-  "client": [
-    "GuiHudMixin"
-  ],
+  "client": [],
   "injectors": {
     "defaultRequire": 1
   }
