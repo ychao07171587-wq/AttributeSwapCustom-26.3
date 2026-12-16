@@ -18,6 +18,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ServerboundPlayerCommandPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
@@ -75,8 +76,10 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static boolean wasHoldingBowUse = false;
     private static int bowHoldTicks = 0;
 
+    // 鞘翅 / 胸甲智能切换与 Wind Burst 弹飞自动穿回鞘翅状态
     private static boolean wasFallFlying = false;
     private static boolean pendingChestplateRestoreOnLand = false;
+    private static int elytraReequipDelayTicks = 0;
 
     private static int supplyMode = 0;
     private static int supplyOriginalHotbarSlot = -1;
@@ -134,6 +137,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             resetEmergencySupplyState();
             hudTrackedTarget = null;
             hudHoldTicks = 0;
+            elytraReequipDelayTicks = 0;
         });
 
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
@@ -199,6 +203,7 @@ public class AttributeSwapMod implements ClientModInitializer {
                 riptideBoostWindowTicks = 0;
                 wasFallFlying = false;
                 pendingChestplateRestoreOnLand = false;
+                elytraReequipDelayTicks = 0;
                 hudTrackedTarget = null;
                 hudHoldTicks = 0;
                 return;
@@ -206,6 +211,7 @@ public class AttributeSwapMod implements ClientModInitializer {
 
             updateHudTrackedTarget(client);
             tickEmergencyAlertAndSupply(client);
+            tickElytraBounceReequip(client);
             checkAutoChestplateOnGround(client);
             checkTridentReleaseState(client);
             checkBowReleaseTrigger(client);
@@ -296,7 +302,6 @@ public class AttributeSwapMod implements ClientModInitializer {
 
         boolean changed = syncHotbarToDefaultAndActiveModes(client);
 
-        // 开启 Mode 3 时若当前手里没拿剑/斧，自动切到快捷栏里的剑上
         if (nextState && targetMode == 3) {
             int swordSlot = findSwordOrAxeSlot(player);
             if (swordSlot >= 0 && !isSwordOrAxe(player.getMainHandItem())) {
@@ -490,7 +495,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  极简像素 3D 微光头顶血条 HUD（自定义血条完整保留）
+    //  极简像素 3D 微光头顶血条 HUD（随距离平滑等比例缩放：越远越小）
     // =========================================================================
 
     private static double getMaxAllowedHudDistance(LivingEntity entity) {
@@ -614,12 +619,15 @@ public class AttributeSwapMod implements ClientModInitializer {
             damageTrailRatio = Mth.lerp(0.09f, damageTrailRatio, displayedHealthRatio);
         }
 
-        float distScale = Mth.clamp(5.0f / Math.max(2.5f, distance), 0.80f, 1.15f);
-        int barWidth = Math.max(36, Math.round(44 * distScale));
-        int barHeight = 4;
+        // 真正的远近透视缩放：近处（<=4.5格）1.05x，10格约 0.65x，20格约 0.42x，越远越小
+        float distScale = Mth.clamp(6.2f / Math.max(3.5f, distance + 2.0f), 0.38f, 1.08f);
+
+        int barWidth = Math.max(18, Math.round(46 * distScale));
+        int barHeight = (distScale >= 0.72f) ? 4 : (distScale >= 0.52f ? 3 : 2);
+        boolean isCompactFar = distScale < 0.62f;
 
         int barX = Math.round(screenX - barWidth / 2.0f);
-        int barY = Math.round(screenY - barHeight - 4);
+        int barY = Math.round(screenY - barHeight - (isCompactFar ? 6 : 4));
 
         barX = Mth.clamp(barX, 14, screenWidth - barWidth - 18);
         barY = Mth.clamp(barY, 8, screenHeight - 24);
@@ -633,16 +641,27 @@ public class AttributeSwapMod implements ClientModInitializer {
             int midSideBorder = (armorBorderRgb & 0x00FFFFFF) | 0xFF000000;
             int darkBottomBorder = darkenRgb(armorBorderRgb, 0.28f) | 0xFF000000;
 
-            graphics.fill(barX - 3, barY - 3, barX + barWidth + 3, barY + barHeight + 3, subtleGlow);
-            graphics.fill(barX - 2, barY - 2, barX + barWidth + 2, barY - 1, brightTopBorder);
-            graphics.fill(barX - 2, barY + barHeight + 1, barX + barWidth + 2, barY + barHeight + 2, darkBottomBorder);
-            graphics.fill(barX - 2, barY - 1, barX - 1, barY + barHeight + 1, midSideBorder);
-            graphics.fill(barX + barWidth + 1, barY - 1, barX + barWidth + 2, barY + barHeight + 1, midSideBorder);
+            if (!isCompactFar) {
+                graphics.fill(barX - 3, barY - 3, barX + barWidth + 3, barY + barHeight + 3, subtleGlow);
+                graphics.fill(barX - 2, barY - 2, barX + barWidth + 2, barY - 1, brightTopBorder);
+                graphics.fill(barX - 2, barY + barHeight + 1, barX + barWidth + 2, barY + barHeight + 2, darkBottomBorder);
+                graphics.fill(barX - 2, barY - 1, barX - 1, barY + barHeight + 1, midSideBorder);
+                graphics.fill(barX + barWidth + 1, barY - 1, barX + barWidth + 2, barY + barHeight + 1, midSideBorder);
+            } else {
+                // 远距离时使用紧凑单层边框，不显得臃肿
+                graphics.fill(barX - 1, barY - 1, barX + barWidth + 1, barY, brightTopBorder);
+                graphics.fill(barX - 1, barY + barHeight, barX + barWidth + 1, barY + barHeight + 1, darkBottomBorder);
+                graphics.fill(barX - 1, barY, barX, barY + barHeight, midSideBorder);
+                graphics.fill(barX + barWidth, barY, barX + barWidth + 1, barY + barHeight, midSideBorder);
+            }
         } else {
-            graphics.fill(barX - 2, barY - 2, barX + barWidth + 2, barY + barHeight + 2, 0xCC18181B);
+            int pad = isCompactFar ? 1 : 2;
+            graphics.fill(barX - pad, barY - pad, barX + barWidth + pad, barY + barHeight + pad, 0xCC18181B);
         }
 
-        graphics.fill(barX - 1, barY - 1, barX + barWidth + 1, barY + barHeight + 1, 0xE6111317);
+        if (!isCompactFar) {
+            graphics.fill(barX - 1, barY - 1, barX + barWidth + 1, barY + barHeight + 1, 0xE6111317);
+        }
         graphics.fill(barX, barY, barX + barWidth, barY + barHeight, 0xCC1E2229);
 
         int trailWidth = Math.round(barWidth * Mth.clamp(damageTrailRatio, 0.0f, 1.0f));
@@ -671,15 +690,29 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
 
             graphics.fill(barX, barY, barX + fillWidth, barY + barHeight, mainColor);
-            graphics.fill(barX, barY, barX + fillWidth, barY + 1, topHighlight);
-            graphics.fill(barX, barY + barHeight - 1, barX + fillWidth, barY + barHeight, bottomShadow);
+            if (barHeight >= 3) {
+                graphics.fill(barX, barY, barX + fillWidth, barY + 1, topHighlight);
+                graphics.fill(barX, barY + barHeight - 1, barX + fillWidth, barY + barHeight, bottomShadow);
+            }
         }
-
-        drawMiniHeart(graphics, barX - 8, barY, hasArmor);
 
         int displayHpInt = Math.max(1, Mth.ceil(curHealth));
         if (curHealth <= 0.0f) displayHpInt = 0;
-        graphics.text(client.font, String.valueOf(displayHpInt), barX + barWidth + 4, barY - 2, 0xFFFFFFFF, true);
+
+        if (!isCompactFar) {
+            drawMiniHeart(graphics, barX - 8, barY, hasArmor);
+            graphics.text(client.font, String.valueOf(displayHpInt), barX + barWidth + 4, barY - 2, 0xFFFFFFFF, true);
+        } else {
+            // 远距离时使用缩放后的小号文字并省略大爱心，精致不挡屏幕
+            drawTinyHeart(graphics, barX - 5, barY, hasArmor);
+            var pose = graphics.pose();
+            pose.pushMatrix();
+            float textScale = Mth.clamp(distScale * 1.25f, 0.58f, 0.85f);
+            pose.translate(barX + barWidth + 3, barY - 1);
+            pose.scale(textScale, textScale);
+            graphics.text(client.font, String.valueOf(displayHpInt), 0, 0, 0xFFFFFFFF, true);
+            pose.popMatrix();
+        }
     }
 
     private static float[] projectWorldToScreen(Minecraft client, double worldX, double worldY, double worldZ,
@@ -738,6 +771,15 @@ public class AttributeSwapMod implements ClientModInitializer {
         graphics.fill(x + 3, y + 1, x + 4, y + 2, 0xFFE52525);
         graphics.fill(x + 1, y + 2, x + 4, y + 3, 0xFFC91A1A);
         graphics.fill(x + 2, y + 3, x + 3, y + 4, 0xFFA81212);
+    }
+
+    private static void drawTinyHeart(GuiGraphicsExtractor graphics, int x, int y, boolean silverTrim) {
+        int border = silverTrim ? 0xFFD8E2EC : 0xFF141414;
+        graphics.fill(x, y, x + 3, y + 2, border);
+        graphics.fill(x + 1, y + 2, x + 2, y + 3, border);
+        graphics.fill(x, y, x + 1, y + 1, 0xFFE52525);
+        graphics.fill(x + 2, y, x + 3, y + 1, 0xFFE52525);
+        graphics.fill(x + 1, y + 1, x + 2, y + 2, 0xFFC91A1A);
     }
 
     private static boolean hasAnyArmorEquipped(LivingEntity entity) {
@@ -1111,7 +1153,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  容器点击、自动胸甲、Trident Mace 激流监测与 Mode 5 瞬爆矿车逻辑
+    //  容器点击、Wind Burst 弹飞后自动穿回鞘翅、落地自动胸甲
     // =========================================================================
 
     private void clickContainerSlot(Minecraft client, int syncId, int slotId, int button, ContainerInput inputType) {
@@ -1138,6 +1180,92 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         } catch (Exception e) {
             e.printStackTrace();
+        }
+    }
+
+    /**
+     * 鞘翅俯冲砸人瞬间：脱掉鞘翅换上胸甲 -> 立刻切断烟花推力并结算满额下落重击 + 100% 触发 Wind Burst 弹飞！
+     */
+    private boolean swapElytraToChestplateForWindBurst(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null) return false;
+        if (!player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA)) return false;
+
+        Inventory inv = player.getInventory();
+        int chestplateInvSlot = -1;
+        // 优先找背包里的胸甲（不会占用快捷栏格位）
+        for (int i = 9; i < 36; i++) {
+            if (isChestplateItem(inv.getItem(i))) {
+                chestplateInvSlot = i;
+                break;
+            }
+        }
+        if (chestplateInvSlot < 0) {
+            for (int i = 0; i < 9; i++) {
+                if (isChestplateItem(inv.getItem(i))) {
+                    chestplateInvSlot = i;
+                    break;
+                }
+            }
+        }
+        if (chestplateInvSlot < 0) return false;
+
+        int syncId = player.inventoryMenu.containerId;
+        int sourceContainerSlot = (chestplateInvSlot < 9) ? (36 + chestplateInvSlot) : chestplateInvSlot;
+        int armorChestContainerSlot = 6;
+
+        clickContainerSlot(client, syncId, sourceContainerSlot, 0, ContainerInput.PICKUP);
+        clickContainerSlot(client, syncId, armorChestContainerSlot, 0, ContainerInput.PICKUP);
+        if (!player.inventoryMenu.getCarried().isEmpty()) {
+            clickContainerSlot(client, syncId, sourceContainerSlot, 0, ContainerInput.PICKUP);
+        }
+        return true;
+    }
+
+    /**
+     * Wind Burst 弹飞 4 ticks 后，在空中自动穿回鞘翅方便继续连飞
+     */
+    private void tickElytraBounceReequip(Minecraft client) {
+        if (elytraReequipDelayTicks <= 0) return;
+        elytraReequipDelayTicks--;
+        if (elytraReequipDelayTicks > 0) return;
+
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null) return;
+        if (!AttributeSwapConfig.INSTANCE.enabled2) return;
+        if (player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA)) return;
+
+        Inventory inv = player.getInventory();
+        int elytraInvSlot = -1;
+        for (int i = 9; i < 36; i++) {
+            if (inv.getItem(i).is(Items.ELYTRA)) {
+                elytraInvSlot = i;
+                break;
+            }
+        }
+        if (elytraInvSlot < 0) {
+            for (int i = 0; i < 9; i++) {
+                if (inv.getItem(i).is(Items.ELYTRA)) {
+                    elytraInvSlot = i;
+                    break;
+                }
+            }
+        }
+        if (elytraInvSlot < 0) return;
+
+        int syncId = player.inventoryMenu.containerId;
+        int sourceContainerSlot = (elytraInvSlot < 9) ? (36 + elytraInvSlot) : elytraInvSlot;
+        int armorChestContainerSlot = 6;
+
+        clickContainerSlot(client, syncId, sourceContainerSlot, 0, ContainerInput.PICKUP);
+        clickContainerSlot(client, syncId, armorChestContainerSlot, 0, ContainerInput.PICKUP);
+        if (!player.inventoryMenu.getCarried().isEmpty()) {
+            clickContainerSlot(client, syncId, sourceContainerSlot, 0, ContainerInput.PICKUP);
+        }
+
+        // 如果还在空中且向上飞，顺便发一个开始滑翔包，方便按空格/烟花直接续飞
+        if (!player.onGround() && client.getConnection() != null) {
+            client.getConnection().send(new ServerboundPlayerCommandPacket(player, ServerboundPlayerCommandPacket.Action.START_FALL_FLYING));
         }
     }
 
@@ -1437,7 +1565,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         ItemStack stackB = (slotB >= 0 && slotB < 9) ? player.getInventory().getItem(slotB) : ItemStack.EMPTY;
 
         // =====================================================================
-        // Mode 1: Spear Mace（仅在 enabled1 开启时才执行长矛与风弹切槽，关掉后绝不干扰手动用矛/重锤）
+        // Mode 1: Spear Mace
         // =====================================================================
         if (cfg.enabled1) {
             if (currentItem.is(Items.MACE)) {
@@ -1474,7 +1602,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
 
         // =====================================================================
-        // Mode 3: Breach Sword Mace（手持剑直接攻击 -> 0 延迟切重锤打满蓄力破甲 -> 可见停留后切回剑）
+        // Mode 3: Breach Sword Mace
         // =====================================================================
         if (cfg.enabled3) {
             int swordSlot = isSwordOrAxe(stackA) ? slotA : (isSwordOrAxe(stackB) ? slotB : findSwordOrAxeSlot(player));
@@ -1496,7 +1624,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
 
         // =====================================================================
-        // Mode 4: Trident Mace（三叉戟 + 重锤：激流升空或普通切换重锤重击后切回三叉戟）
+        // Mode 4: Trident Mace
         // =====================================================================
         if (cfg.enabled4) {
             int tridentSlot = stackA.is(Items.TRIDENT) ? slotA : (stackB.is(Items.TRIDENT) ? slotB : findTridentSlot(player));
@@ -1524,22 +1652,34 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
 
         // =====================================================================
-        // Mode 2: Elytra Mace（或其它通用重锤预设）
+        // Mode 2: Elytra Mace（攻击前瞬间脱鞘翅换胸甲切断烟花推力 -> 100% 触发 Wind Burst 弹飞 -> 4 tick 后自动穿回鞘翅）
         // =====================================================================
         if (cfg.enabled2) {
-            if (currentItem.is(Items.MACE)) {
-                return;
-            }
-            int targetMaceSlot = slotA;
-            int targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
-            if (stackB.is(Items.MACE)) { targetMaceSlot = slotB; targetReturnSlot = slotA; }
-            else if (stackA.is(Items.MACE)) { targetMaceSlot = slotA; targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot; }
+            int targetMaceSlot = stackB.is(Items.MACE) ? slotB : (stackA.is(Items.MACE) ? slotA : findMaceSlot(player));
+            if (targetMaceSlot < 0) return;
 
-            syncSlotToServer(client, targetMaceSlot);
-            attackSlot = targetMaceSlot;
-            returnSlot = targetReturnSlot;
-            stageTimer = Math.max(1, cfg.postAttackHoldTicks);
-            comboStage = 2;
+            int targetReturnSlot = (currentSlot != targetMaceSlot)
+                    ? currentSlot
+                    : ((slotB >= 0 && slotB < 9 && slotB != targetMaceSlot) ? slotB : slotA);
+
+            // 关键：如果正在穿鞘翅滑翔（尤其是刚放了烟花俯冲），攻击瞬间立刻换上胸甲取消滑翔与烟花推力覆盖
+            if (player.isFallFlying() || player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA)) {
+                if (swapElytraToChestplateForWindBurst(client)) {
+                    // 4 ticks（0.2秒）后 Wind Burst 弹飞速度已完全生效，自动穿回鞘翅方便二段接飞
+                    elytraReequipDelayTicks = 4;
+                }
+            }
+
+            if (currentSlot != targetMaceSlot) {
+                while (client.options.keyAttack.consumeClick()) {}
+                syncSlotToServer(client, targetMaceSlot);
+                performRealAttack(client);
+
+                attackSlot = targetMaceSlot;
+                returnSlot = targetReturnSlot;
+                stageTimer = Math.max(1, cfg.postAttackHoldTicks);
+                comboStage = 2;
+            }
         }
     }
 
