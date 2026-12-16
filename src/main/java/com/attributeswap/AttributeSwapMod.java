@@ -694,4 +694,749 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private static void drawMiniHeart(GuiGraphicsExtractor graphics, int x, int y, boolean silverTrim) {
-        int border = silverTrim ? 0xFFD
+        int border = silverTrim ? 0xFFD8E2EC : 0xFF141414;
+        graphics.fill(x + 1, y, x + 2, y + 1, border);
+        graphics.fill(x + 3, y, x + 4, y + 1, border);
+        graphics.fill(x, y + 1, x + 5, y + 3, border);
+        graphics.fill(x + 1, y + 3, x + 4, y + 4, border);
+        graphics.fill(x + 2, y + 4, x + 3, y + 5, border);
+
+        graphics.fill(x + 1, y + 1, x + 2, y + 2, 0xFFE52525);
+        graphics.fill(x + 3, y + 1, x + 4, y + 2, 0xFFE52525);
+        graphics.fill(x + 1, y + 2, x + 4, y + 3, 0xFFC91A1A);
+        graphics.fill(x + 2, y + 3, x + 3, y + 4, 0xFFA81212);
+    }
+
+    private static boolean hasAnyArmorEquipped(LivingEntity entity) {
+        return !entity.getItemBySlot(EquipmentSlot.HEAD).isEmpty()
+                || !entity.getItemBySlot(EquipmentSlot.CHEST).isEmpty()
+                || !entity.getItemBySlot(EquipmentSlot.LEGS).isEmpty()
+                || !entity.getItemBySlot(EquipmentSlot.FEET).isEmpty();
+    }
+
+    private static int getArmorMaterialGlowColor(LivingEntity entity) {
+        EquipmentSlot[] slots = new EquipmentSlot[]{
+                EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
+        };
+        int bestRank = 0;
+        int bestColor = 0;
+
+        for (EquipmentSlot slot : slots) {
+            ItemStack stack = entity.getItemBySlot(slot);
+            if (stack.isEmpty()) continue;
+            Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+            if (id == null) continue;
+            String path = id.getPath();
+
+            int rank = 0;
+            int color = 0;
+            if (path.startsWith("netherite_")) {
+                rank = 6;
+                color = 0xFFB84DFF;
+            } else if (path.startsWith("diamond_")) {
+                rank = 5;
+                color = 0xFF2CE6FF;
+            } else if (path.startsWith("iron_")) {
+                rank = 4;
+                color = 0xFFE6EEF8;
+            } else if (path.startsWith("golden_")) {
+                rank = 3;
+                color = 0xFFFFD43B;
+            } else if (path.startsWith("chainmail_") || path.startsWith("copper_")) {
+                rank = 2;
+                color = 0xFF94A3B8;
+            } else if (path.startsWith("leather_") || stack.is(Items.TURTLE_HELMET)) {
+                rank = 1;
+                color = 0xFFE08E45;
+            }
+
+            if (rank > bestRank) {
+                bestRank = rank;
+                bestColor = color;
+            }
+        }
+        return bestColor;
+    }
+
+    private static int lerpRgbColor(int colorStart, int colorEnd, float t) {
+        float clamped = Mth.clamp(t, 0.0f, 1.0f);
+        int r1 = (colorStart >> 16) & 0xFF;
+        int g1 = (colorStart >> 8) & 0xFF;
+        int b1 = colorStart & 0xFF;
+
+        int r2 = (colorEnd >> 16) & 0xFF;
+        int g2 = (colorEnd >> 8) & 0xFF;
+        int b2 = colorEnd & 0xFF;
+
+        int r = Math.round(r1 + (r2 - r1) * clamped);
+        int g = Math.round(g1 + (g2 - g1) * clamped);
+        int b = Math.round(b1 + (b2 - b1) * clamped);
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
+
+    // =========================================================================
+    //  智能低耐久 / 残血预警 + 单击热键切食物/经验瓶与自动还原
+    // =========================================================================
+
+    private void tickEmergencyAlertAndSupply(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null) return;
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+
+        if (supplyMode == 1) {
+            boolean healthFull = player.getHealth() >= player.getMaxHealth() - 0.5f;
+            boolean hasAnyFoodLeft = hasAnyEmergencyFood(player);
+            if (healthFull || !hasAnyFoodLeft) {
+                restoreAfterEmergencySupply(client, healthFull ? "§a血量已回满，已自动切回原装备" : "§e食物已用完，已自动切回原装备");
+            }
+            return;
+        } else if (supplyMode == 2) {
+            boolean armorHealthy = areAllEquipmentsAbovePercent(player, cfg.healthyDurabilityPercent);
+            boolean hasXpLeft = hasAnyItem(player, s -> s.is(Items.EXPERIENCE_BOTTLE));
+            if (armorHealthy || !hasXpLeft) {
+                restoreAfterEmergencySupply(client,
+                        armorHealthy
+                                ? "§a装备耐久已恢复至 " + cfg.healthyDurabilityPercent + "%+，已自动切回原装备"
+                                : "§e经验瓶已用完，已自动切回原装备");
+            }
+            return;
+        }
+
+        if (!cfg.emergencyAlertEnabled) return;
+
+        if (alertCooldownTicks > 0) {
+            alertCooldownTicks--;
+            return;
+        }
+
+        String keyName = InputConstants.Type.KEYBOARD.getOrCreate(cfg.emergencyKey).getDisplayName().getString().toUpperCase();
+        boolean isLowHealth = player.getHealth() <= cfg.lowHealthHearts * 2.0f;
+        LowDurabilityInfo lowGear = findLowestDurabilityGear(player, cfg.lowDurabilityPercent);
+
+        if (isLowHealth && lowGear != null) {
+            float hearts = player.getHealth() / 2.0f;
+            player.sendOverlayMessage(Component.literal(
+                    String.format("§c§l⚠ 残血(%.1f心) + %s 仅剩 %d%%！§e单击 [%s] 优先切食物回血",
+                            hearts, lowGear.name, lowGear.percent, keyName)
+            ));
+            alertCooldownTicks = 18;
+        } else if (isLowHealth) {
+            float hearts = player.getHealth() / 2.0f;
+            player.sendOverlayMessage(Component.literal(
+                    String.format("§c§l⚠ 生命值过低 (%.1f 颗心)！§e单击 [%s] 切换食物回血", hearts, keyName)
+            ));
+            alertCooldownTicks = 18;
+        } else if (lowGear != null) {
+            player.sendOverlayMessage(Component.literal(
+                    String.format("§c§l⚠ 装备快爆了: %s 仅剩 %d%% 耐久！§e单击 [%s] 切换经验瓶修补",
+                            lowGear.name, lowGear.percent, keyName)
+            ));
+            alertCooldownTicks = 18;
+        }
+    }
+
+    private void onEmergencySupplyKeyPressed(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null) return;
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+
+        if (supplyMode != 0) {
+            restoreAfterEmergencySupply(client, "§e已手动取消补给，切回原装备");
+            return;
+        }
+
+        boolean isLowHealth = player.getHealth() <= cfg.lowHealthHearts * 2.0f;
+        boolean needHealth = isLowHealth || player.getHealth() < player.getMaxHealth() - 1.0f;
+        LowDurabilityInfo lowGear = findLowestDurabilityGear(player, cfg.lowDurabilityPercent);
+        boolean needRepair = lowGear != null || !areAllEquipmentsAbovePercent(player, cfg.healthyDurabilityPercent);
+
+        if (isLowHealth || (needHealth && hasAnyEmergencyFood(player) && lowGear == null)) {
+            if (activateSupplyItem(client, 1)) {
+                return;
+            }
+        }
+
+        if (needRepair) {
+            if (activateSupplyItem(client, 2)) {
+                return;
+            }
+        }
+
+        if (needHealth && activateSupplyItem(client, 1)) {
+            return;
+        }
+
+        player.sendOverlayMessage(Component.literal("§7[应急补给] 当前状态健康或背包无可用补给品"));
+    }
+
+    private boolean activateSupplyItem(Minecraft client, int targetMode) {
+        LocalPlayer player = client.player;
+        if (player == null) return false;
+        Inventory inv = player.getInventory();
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+
+        int foundHotbarSlot = -1;
+        int foundBackpackSlot = -1;
+
+        if (targetMode == 1) {
+            foundHotbarSlot = findInHotbar(inv, s -> s.is(Items.ENCHANTED_GOLDEN_APPLE) || s.is(Items.GOLDEN_APPLE));
+            if (foundHotbarSlot < 0) {
+                foundBackpackSlot = findInBackpack(inv, s -> s.is(Items.ENCHANTED_GOLDEN_APPLE) || s.is(Items.GOLDEN_APPLE));
+            }
+            if (foundHotbarSlot < 0 && foundBackpackSlot < 0) {
+                foundHotbarSlot = findInHotbar(inv, s -> s.is(Items.GOLDEN_CARROT));
+                if (foundHotbarSlot < 0) {
+                    foundBackpackSlot = findInBackpack(inv, s -> s.is(Items.GOLDEN_CARROT));
+                }
+            }
+        } else {
+            foundHotbarSlot = findInHotbar(inv, s -> s.is(Items.EXPERIENCE_BOTTLE));
+            if (foundHotbarSlot < 0) {
+                foundBackpackSlot = findInBackpack(inv, s -> s.is(Items.EXPERIENCE_BOTTLE));
+            }
+        }
+
+        if (foundHotbarSlot < 0 && foundBackpackSlot < 0) {
+            return false;
+        }
+
+        resetCombo();
+        supplyOriginalHotbarSlot = inv.getSelectedSlot();
+        supplyMode = targetMode;
+
+        if (foundHotbarSlot >= 0) {
+            supplyTargetHotbarSlot = foundHotbarSlot;
+            supplySwappedBackpackSlot = -1;
+            syncSlotToServer(client, foundHotbarSlot);
+            String itemName = inv.getItem(foundHotbarSlot).getHoverName().getString();
+            player.sendOverlayMessage(Component.literal("§a[应急补给] §f已直接切至快捷栏 " + (foundHotbarSlot + 1) + " 格: §e" + itemName));
+            return true;
+        }
+
+        int targetSlot = (cfg.supplyHotbarSlot >= 1 && cfg.supplyHotbarSlot <= 9)
+                ? (cfg.supplyHotbarSlot - 1)
+                : supplyOriginalHotbarSlot;
+
+        swapBackpackAndHotbarSlot(client, foundBackpackSlot, targetSlot);
+        supplyTargetHotbarSlot = targetSlot;
+        supplySwappedBackpackSlot = foundBackpackSlot;
+        syncSlotToServer(client, targetSlot);
+
+        String itemName = inv.getItem(targetSlot).getHoverName().getString();
+        player.sendOverlayMessage(Component.literal("§a[应急补给] §f已从背包调取 §e" + itemName + " §f至第 " + (targetSlot + 1) + " 格（完成后自动归位）"));
+        return true;
+    }
+
+    private void restoreAfterEmergencySupply(Minecraft client, String tipMessage) {
+        LocalPlayer player = client.player;
+        if (player != null) {
+            if (supplySwappedBackpackSlot >= 0 && supplyTargetHotbarSlot >= 0) {
+                swapBackpackAndHotbarSlot(client, supplySwappedBackpackSlot, supplyTargetHotbarSlot);
+            }
+            if (supplyOriginalHotbarSlot >= 0 && supplyOriginalHotbarSlot < 9) {
+                syncSlotToServer(client, supplyOriginalHotbarSlot);
+            }
+            player.sendOverlayMessage(Component.literal(tipMessage));
+        }
+        resetEmergencySupplyState();
+    }
+
+    private static void resetEmergencySupplyState() {
+        supplyMode = 0;
+        supplyOriginalHotbarSlot = -1;
+        supplyTargetHotbarSlot = -1;
+        supplySwappedBackpackSlot = -1;
+    }
+
+    private void swapBackpackAndHotbarSlot(Minecraft client, int backpackSlot, int hotbarSlot) {
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null) return;
+        int syncId = player.inventoryMenu.containerId;
+        int hotbarContainerSlot = 36 + hotbarSlot;
+
+        clickContainerSlot(client, syncId, backpackSlot, 0, ContainerInput.PICKUP);
+        clickContainerSlot(client, syncId, hotbarContainerSlot, 0, ContainerInput.PICKUP);
+        if (!player.inventoryMenu.getCarried().isEmpty()) {
+            clickContainerSlot(client, syncId, backpackSlot, 0, ContainerInput.PICKUP);
+        }
+    }
+
+    private int findInHotbar(Inventory inv, Predicate<ItemStack> matcher) {
+        for (int i = 0; i < 9; i++) {
+            if (matcher.test(inv.getItem(i))) return i;
+        }
+        return -1;
+    }
+
+    private int findInBackpack(Inventory inv, Predicate<ItemStack> matcher) {
+        for (int i = 9; i < 36; i++) {
+            if (matcher.test(inv.getItem(i))) return i;
+        }
+        return -1;
+    }
+
+    private boolean hasAnyItem(LocalPlayer player, Predicate<ItemStack> matcher) {
+        Inventory inv = player.getInventory();
+        for (int i = 0; i < 36; i++) {
+            if (matcher.test(inv.getItem(i))) return true;
+        }
+        return matcher.test(player.getOffhandItem());
+    }
+
+    private boolean hasAnyEmergencyFood(LocalPlayer player) {
+        return hasAnyItem(player, s ->
+                s.is(Items.ENCHANTED_GOLDEN_APPLE) || s.is(Items.GOLDEN_APPLE) || s.is(Items.GOLDEN_CARROT)
+        );
+    }
+
+    private static class LowDurabilityInfo {
+        final String name;
+        final int percent;
+
+        LowDurabilityInfo(String name, int percent) {
+            this.name = name;
+            this.percent = percent;
+        }
+    }
+
+    private LowDurabilityInfo findLowestDurabilityGear(LocalPlayer player, int thresholdPercent) {
+        EquipmentSlot[] slotsToCheck = new EquipmentSlot[]{
+                EquipmentSlot.HEAD,
+                EquipmentSlot.CHEST,
+                EquipmentSlot.LEGS,
+                EquipmentSlot.FEET,
+                EquipmentSlot.MAINHAND,
+                EquipmentSlot.OFFHAND
+        };
+
+        LowDurabilityInfo lowest = null;
+        for (EquipmentSlot slot : slotsToCheck) {
+            ItemStack stack = player.getItemBySlot(slot);
+            if (!stack.isEmpty() && stack.isDamageableItem()) {
+                int max = stack.getMaxDamage();
+                if (max > 0) {
+                    int remaining = max - stack.getDamageValue();
+                    int pct = (int) Math.floor((remaining * 100.0) / max);
+                    if (pct <= thresholdPercent) {
+                        if (lowest == null || pct < lowest.percent) {
+                            lowest = new LowDurabilityInfo(stack.getHoverName().getString(), Math.max(0, pct));
+                        }
+                    }
+                }
+            }
+        }
+        return lowest;
+    }
+
+    private boolean areAllEquipmentsAbovePercent(LocalPlayer player, int healthyPercent) {
+        EquipmentSlot[] slotsToCheck = new EquipmentSlot[]{
+                EquipmentSlot.HEAD,
+                EquipmentSlot.CHEST,
+                EquipmentSlot.LEGS,
+                EquipmentSlot.FEET,
+                EquipmentSlot.MAINHAND,
+                EquipmentSlot.OFFHAND
+        };
+
+        for (EquipmentSlot slot : slotsToCheck) {
+            ItemStack stack = player.getItemBySlot(slot);
+            if (!stack.isEmpty() && stack.isDamageableItem()) {
+                int max = stack.getMaxDamage();
+                if (max > 0) {
+                    int remaining = max - stack.getDamageValue();
+                    int pct = (int) Math.floor((remaining * 100.0) / max);
+                    if (pct < healthyPercent) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    // =========================================================================
+    //  容器点击、自动胸甲、连招执行与瞬爆矿车逻辑
+    // =========================================================================
+
+    private void clickContainerSlot(Minecraft client, int syncId, int slotId, int button, ContainerInput inputType) {
+        MultiPlayerGameMode gm = client.gameMode;
+        LocalPlayer player = client.player;
+        if (gm == null || player == null) return;
+        try {
+            if (cachedContainerClickMethod == null) {
+                for (Method m : gm.getClass().getMethods()) {
+                    Class<?>[] params = m.getParameterTypes();
+                    if (params.length == 5
+                            && params[0] == int.class
+                            && params[1] == int.class
+                            && params[2] == int.class
+                            && params[3] == ContainerInput.class
+                            && params[4].isAssignableFrom(LocalPlayer.class)) {
+                        cachedContainerClickMethod = m;
+                        break;
+                    }
+                }
+            }
+            if (cachedContainerClickMethod != null) {
+                cachedContainerClickMethod.invoke(gm, syncId, slotId, button, inputType, player);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void checkAutoChestplateOnGround(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null) return;
+
+        boolean currentlyFlying = player.isFallFlying();
+        boolean onGround = player.onGround();
+
+        if (wasFallFlying && !currentlyFlying && onGround) {
+            if (!isActiveElytraPreset()) {
+                pendingChestplateRestoreOnLand = true;
+            }
+        }
+        wasFallFlying = currentlyFlying;
+
+        if (!pendingChestplateRestoreOnLand) return;
+
+        if (!onGround || currentlyFlying || !client.mouseHandler.isMouseGrabbed()) {
+            return;
+        }
+
+        pendingChestplateRestoreOnLand = false;
+
+        ItemStack chestEquipped = player.getItemBySlot(EquipmentSlot.CHEST);
+        if (!chestEquipped.is(Items.ELYTRA)) {
+            return;
+        }
+
+        Inventory inv = player.getInventory();
+        int chestplateInvSlot = -1;
+        for (int i = 9; i < 36; i++) {
+            if (isChestplateItem(inv.getItem(i))) {
+                chestplateInvSlot = i;
+                break;
+            }
+        }
+        if (chestplateInvSlot < 0) {
+            for (int i = 0; i < 9; i++) {
+                if (isChestplateItem(inv.getItem(i))) {
+                    chestplateInvSlot = i;
+                    break;
+                }
+            }
+        }
+
+        if (chestplateInvSlot < 0) {
+            return;
+        }
+
+        int syncId = player.inventoryMenu.containerId;
+        int sourceContainerSlot = (chestplateInvSlot < 9) ? (36 + chestplateInvSlot) : chestplateInvSlot;
+        int armorChestContainerSlot = 6;
+
+        clickContainerSlot(client, syncId, sourceContainerSlot, 0, ContainerInput.PICKUP);
+        clickContainerSlot(client, syncId, armorChestContainerSlot, 0, ContainerInput.PICKUP);
+        if (!player.inventoryMenu.getCarried().isEmpty()) {
+            clickContainerSlot(client, syncId, sourceContainerSlot, 0, ContainerInput.PICKUP);
+        }
+
+        player.sendOverlayMessage(Component.literal("§b[自动护甲] §a落地已自动换回胸甲"));
+    }
+
+    private boolean isActiveElytraPreset() {
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+        if (cfg.enabled1 && isPresetElytraMode(cfg.name1)) return true;
+        if (cfg.enabled2 && isPresetElytraMode(cfg.name2)) return true;
+        if (cfg.enabled3 && isPresetElytraMode(cfg.name3)) return true;
+        return false;
+    }
+
+    private boolean isPresetElytraMode(String presetName) {
+        if (presetName == null) return false;
+        String lower = presetName.toLowerCase();
+        return lower.contains("elytra") || lower.contains("鞘翅") || lower.contains("护甲");
+    }
+
+    private boolean isChestplateItem(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+        return id != null && id.getPath().endsWith("_chestplate");
+    }
+
+    private boolean isSwordOrAxe(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+        if (id == null) return false;
+        String path = id.getPath();
+        return path.endsWith("_sword") || path.endsWith("_axe");
+    }
+
+    private boolean isRailItem(ItemStack stack) {
+        return stack.is(Items.RAIL) || stack.is(Items.POWERED_RAIL)
+                || stack.is(Items.DETECTOR_RAIL) || stack.is(Items.ACTIVATOR_RAIL);
+    }
+
+    private void syncSlotToServer(Minecraft client, int slot) {
+        if (slot < 0 || slot >= 9) return;
+        SlotSwapper.swapWithHotbar(slot);
+        if (client.getConnection() != null) {
+            client.getConnection().send(new ServerboundSetCarriedItemPacket(slot));
+        }
+    }
+
+    private void checkBowReleaseTrigger(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null) return;
+        if (!AttributeSwapConfig.INSTANCE.enabled4 || !client.mouseHandler.isMouseGrabbed()) {
+            wasHoldingBowUse = false;
+            bowHoldTicks = 0;
+            return;
+        }
+        boolean holdingBow = player.getMainHandItem().is(Items.BOW);
+        boolean useDown = client.options.keyUse.isDown();
+        if (holdingBow && useDown) {
+            wasHoldingBowUse = true;
+            bowHoldTicks++;
+        } else {
+            if (wasHoldingBowUse && bowHoldTicks >= 3 && tntCartStage == 0) {
+                if (client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
+                    executeInstaCart(client, blockHit, true);
+                }
+            }
+            wasHoldingBowUse = false;
+            bowHoldTicks = 0;
+        }
+    }
+
+    private void executeInstaCart(Minecraft client, BlockHitResult blockHit, boolean fromBow) {
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null) return;
+
+        int railSlot = findRailSlot(player);
+        int cartSlot = findTntMinecartSlot(player);
+        if (railSlot < 0 || cartSlot < 0) return;
+
+        tntOriginalSlot = player.getInventory().getSelectedSlot();
+
+        syncSlotToServer(client, railSlot);
+        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
+
+        BlockPos railPos = blockHit.getBlockPos().relative(blockHit.getDirection());
+        BlockHitResult railCenterHit = new BlockHitResult(
+                Vec3.atCenterOf(railPos),
+                Direction.UP,
+                railPos,
+                false
+        );
+        syncSlotToServer(client, cartSlot);
+        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, railCenterHit);
+
+        if (fromBow) {
+            tntCartStage = 1;
+            tntStageTimer = 2;
+        } else {
+            tntCartStage = 2;
+            tntStageTimer = 1;
+        }
+    }
+
+    private void tickNaturalReturn(Minecraft client) {
+        if (tntCartStage == 0) return;
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null) {
+            resetTntCartState();
+            return;
+        }
+
+        if (tntStageTimer > 0) {
+            tntStageTimer--;
+            return;
+        }
+
+        if (tntCartStage == 1) {
+            syncSlotToServer(client, tntOriginalSlot);
+            resetTntCartState();
+        } else if (tntCartStage == 2) {
+            int igniterSlot = findIgniterSlot(player);
+            if (igniterSlot >= 0 && client.hitResult instanceof BlockHitResult blockHit && client.hitResult.getType() == HitResult.Type.BLOCK) {
+                syncSlotToServer(client, igniterSlot);
+                client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, blockHit);
+            }
+            syncSlotToServer(client, tntOriginalSlot);
+            resetTntCartState();
+        }
+    }
+
+    private void resetTntCartState() {
+        tntCartStage = 0;
+        tntStageTimer = 0;
+        tntOriginalSlot = -1;
+    }
+
+    private int findRailSlot(Player player) {
+        int configured = AttributeSwapConfig.INSTANCE.railSlot4;
+        if (configured >= 1 && configured <= 9 && isRailItem(player.getInventory().getItem(configured - 1))) {
+            return configured - 1;
+        }
+        for (int i = 0; i < 9; i++) {
+            if (isRailItem(player.getInventory().getItem(i))) return i;
+        }
+        return -1;
+    }
+
+    private int findTntMinecartSlot(Player player) {
+        int configured = AttributeSwapConfig.INSTANCE.tntCartSlot4;
+        if (configured >= 1 && configured <= 9 && player.getInventory().getItem(configured - 1).is(Items.TNT_MINECART)) {
+            return configured - 1;
+        }
+        for (int i = 0; i < 9; i++) {
+            if (player.getInventory().getItem(i).is(Items.TNT_MINECART)) return i;
+        }
+        return -1;
+    }
+
+    private int findIgniterSlot(Player player) {
+        for (int i = 0; i < 9; i++) {
+            ItemStack stack = player.getInventory().getItem(i);
+            if (stack.is(Items.FLINT_AND_STEEL) || stack.is(Items.FIRE_CHARGE)) return i;
+        }
+        return -1;
+    }
+
+    private void handlePearlDoubleRightClick(Minecraft client) {
+        Player player = client.player;
+        if (player == null) return;
+        boolean holdingPearl = player.getMainHandItem().is(Items.ENDER_PEARL);
+        if (pearlDoubleClickTimer > 0) {
+            pearlDoubleClickTimer = 0;
+            int windChargeSlot = findWindChargeSlot(player);
+            if (windChargeSlot >= 0) {
+                syncSlotToServer(client, windChargeSlot);
+                pendingWindChargeUse = true;
+            }
+        } else if (holdingPearl) {
+            pearlDoubleClickTimer = DOUBLE_CLICK_WINDOW_TICKS;
+        }
+    }
+
+    private void tryStartCombo(Minecraft client) {
+        if (supplyMode != 0) return;
+        Player player = client.player;
+        if (player == null) return;
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+        int slotA = -1, slotB = -1;
+        if (cfg.enabled1) { slotA = cfg.primarySlot1 - 1; slotB = cfg.secondarySlot1 - 1; }
+        else if (cfg.enabled2) { slotA = cfg.primarySlot2 - 1; slotB = cfg.secondarySlot2 - 1; }
+        else if (cfg.enabled3) { slotA = cfg.primarySlot3 - 1; slotB = cfg.secondarySlot3 - 1; }
+        if (slotA < 0 || slotA >= 9) return;
+
+        int currentSlot = player.getInventory().getSelectedSlot();
+        ItemStack currentItem = player.getMainHandItem();
+        ItemStack stackA = player.getInventory().getItem(slotA);
+        ItemStack stackB = (slotB >= 0 && slotB < 9) ? player.getInventory().getItem(slotB) : ItemStack.EMPTY;
+
+        if (currentItem.is(Items.MACE)) {
+            if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) { syncSlotToServer(client, slotB); return; }
+            if (stackA.is(Items.WIND_CHARGE) && currentSlot != slotA) { syncSlotToServer(client, slotA); return; }
+            if (isSpearItem(stackA) && currentSlot != slotA) {
+                if (player.onGround()) {
+                    int windChargeSlot = findWindChargeSlot(player);
+                    syncSlotToServer(client, windChargeSlot >= 0 ? windChargeSlot : slotA);
+                    return;
+                }
+            } else {
+                return;
+            }
+        }
+
+        if (isSpearItem(stackA) || isSpearItem(stackB)) {
+            int spearSlot = isSpearItem(stackA) ? slotA : slotB;
+            int followUpSlot = (spearSlot == slotA) ? slotB : slotA;
+            syncSlotToServer(client, spearSlot);
+            if (followUpSlot >= 0 && followUpSlot < 9 && followUpSlot != spearSlot) {
+                attackSlot = spearSlot;
+                returnSlot = followUpSlot;
+                stageTimer = Math.max(1, cfg.attackDelayTicks);
+                comboStage = 3;
+            }
+            return;
+        }
+
+        int targetMaceSlot = slotA;
+        int targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
+        if (stackB.is(Items.MACE)) { targetMaceSlot = slotB; targetReturnSlot = slotA; }
+        else if (stackA.is(Items.MACE)) { targetMaceSlot = slotA; targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot; }
+
+        while (client.options.keyAttack.consumeClick()) {}
+        syncSlotToServer(client, targetMaceSlot);
+        attackSlot = targetMaceSlot;
+        returnSlot = targetReturnSlot;
+        stageTimer = Math.max(1, cfg.attackDelayTicks);
+        comboStage = 1;
+    }
+
+    private boolean isSpearItem(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+        return id != null && id.getPath().contains("spear");
+    }
+
+    private int findWindChargeSlot(Player player) {
+        for (int i = 0; i < 9; i++) {
+            if (player.getInventory().getItem(i).is(Items.WIND_CHARGE)) return i;
+        }
+        return -1;
+    }
+
+    private void performRealAttack(Minecraft client) {
+        if (client.player == null || client.gameMode == null) return;
+        HitResult hit = client.hitResult;
+        if (hit != null && hit.getType() == HitResult.Type.ENTITY && hit instanceof EntityHitResult entityHit) {
+            client.gameMode.attack(client.player, entityHit.getEntity());
+        }
+        client.player.resetAttackStrengthTicker();
+    }
+
+    private void resetCombo() {
+        comboStage = 0; stageTimer = 0; attackSlot = -1; returnSlot = -1;
+    }
+
+    private void onPresetToggled(Minecraft client, String presetName, boolean enabled, boolean exclusiveGroup,
+                                 boolean swappedOrRestored, boolean closedMode4) {
+        if (exclusiveGroup) resetCombo();
+        AttributeSwapConfig.save();
+        sendEnabledState();
+        if (client.player != null) {
+            String displayName = (presetName == null || presetName.isBlank()) ? "未命名预设" : presetName;
+            String suffix = closedMode4 ? "（已自动关闭TNT矿车并退回鞘翅/金苹果/金胡萝卜）" : "";
+            String equipTip = "";
+            if (swappedOrRestored) {
+                equipTip = enabled ? " §e[已同步配装]" : " §b[已恢复默认配装]";
+            }
+            client.player.sendOverlayMessage(
+                    Component.literal("§6[" + displayName + "] §f" + (enabled ? "§a已开启" + suffix + equipTip : "§c已关闭" + equipTip))
+            );
+        }
+    }
+
+    public static void syncKeyMappingsFromConfig() {
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+        if (toggleKey1 != null) toggleKey1.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key1));
+        if (toggleKey2 != null) toggleKey2.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key2));
+        if (toggleKey3 != null) toggleKey3.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key3));
+        if (toggleKey4 != null) toggleKey4.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key4));
+        if (emergencySupplyKey != null) emergencySupplyKey.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.emergencyKey));
+        KeyMapping.resetMapping();
+    }
+
+    public static void sendEnabledState() {
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+        boolean anyEnabled = cfg.enabled1 || cfg.enabled2 || cfg.enabled3 || cfg.enabled4;
+        if (ClientPlayNetworking.canSend(AttributeSwapEnabledPayload.TYPE)) {
+            ClientPlayNetworking.send(new AttributeSwapEnabledPayload(anyEnabled));
+        }
+    }
+}
