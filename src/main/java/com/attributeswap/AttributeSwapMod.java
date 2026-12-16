@@ -6,8 +6,10 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
@@ -16,19 +18,29 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.function.Predicate;
 
 public class AttributeSwapMod implements ClientModInitializer {
@@ -60,12 +72,22 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static boolean wasFallFlying = false;
     private static boolean pendingChestplateRestoreOnLand = false;
 
-    // ===== 智能应急补给状态（0=未激活, 1=正在回血吃食物, 2=正在丢经验瓶修装备） =====
     private static int supplyMode = 0;
     private static int supplyOriginalHotbarSlot = -1;
     private static int supplyTargetHotbarSlot = -1;
     private static int supplySwappedBackpackSlot = -1;
     private static int alertCooldownTicks = 0;
+
+    // 简易血条 HUD 渲染状态
+    private static LivingEntity hudTrackedTarget = null;
+    private static float displayedHealthRatio = 1.0f;
+    private static float damageTrailRatio = 1.0f;
+    private static int hudHoldTicks = 0;
+
+    // 记录 Mode 1~4 开启时从背包置换到快捷栏的记录，关闭对应 Mode 时自动换回原本快捷栏物品
+    private static final Map<Integer, List<SwapRecord>> modeSwapHistory = new HashMap<>();
+
+    private record SwapRecord(int hotbarSlot, int backpackSlot) {}
 
     private static Method cachedContainerClickMethod = null;
 
@@ -101,6 +123,9 @@ public class AttributeSwapMod implements ClientModInitializer {
             syncKeyMappingsFromConfig();
             sendEnabledState();
             resetEmergencySupplyState();
+            modeSwapHistory.clear();
+            hudTrackedTarget = null;
+            hudHoldTicks = 0;
         });
 
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
@@ -124,42 +149,25 @@ public class AttributeSwapMod implements ClientModInitializer {
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (toggleKey1.consumeClick()) {
-                boolean nextState = !cfg.enabled1;
-                cfg.enabled1 = nextState;
-                if (nextState) { cfg.enabled2 = false; cfg.enabled3 = false; }
-                boolean equipped = nextState && autoEquipForCombatPreset(client, 1);
-                if (nextState && !isPresetElytraMode(cfg.name1)) {
-                    pendingChestplateRestoreOnLand = true;
-                }
-                onPresetToggled(client, cfg.name1, cfg.enabled1, true, equipped);
+                handleExclusivePresetToggle(client, 1);
             }
             while (toggleKey2.consumeClick()) {
-                boolean nextState = !cfg.enabled2;
-                cfg.enabled2 = nextState;
-                if (nextState) { cfg.enabled1 = false; cfg.enabled3 = false; }
-                boolean equipped = nextState && autoEquipForCombatPreset(client, 2);
-                if (nextState && !isPresetElytraMode(cfg.name2)) {
-                    pendingChestplateRestoreOnLand = true;
-                }
-                onPresetToggled(client, cfg.name2, cfg.enabled2, true, equipped);
+                handleExclusivePresetToggle(client, 2);
             }
             while (toggleKey3.consumeClick()) {
-                boolean nextState = !cfg.enabled3;
-                cfg.enabled3 = nextState;
-                if (nextState) { cfg.enabled1 = false; cfg.enabled2 = false; }
-                boolean equipped = nextState && autoEquipForCombatPreset(client, 3);
-                if (nextState && !isPresetElytraMode(cfg.name3)) {
-                    pendingChestplateRestoreOnLand = true;
-                }
-                onPresetToggled(client, cfg.name3, cfg.enabled3, true, equipped);
+                handleExclusivePresetToggle(client, 3);
             }
             while (toggleKey4.consumeClick()) {
-                cfg.enabled4 = !cfg.enabled4;
-                boolean equipped = cfg.enabled4 && autoEquipForInstaCart(client);
-                if (cfg.enabled4) {
+                boolean nextState = !cfg.enabled4;
+                cfg.enabled4 = nextState;
+                boolean swappedNow;
+                if (nextState) {
+                    swappedNow = autoEquipForInstaCart(client);
                     pendingChestplateRestoreOnLand = true;
+                } else {
+                    swappedNow = restoreSwappedItemsForMode(client, 4);
                 }
-                onPresetToggled(client, cfg.name4, cfg.enabled4, false, equipped);
+                onPresetToggled(client, cfg.name4, cfg.enabled4, false, swappedNow);
             }
 
             while (autoTntCartKey.consumeClick()) {
@@ -180,15 +188,19 @@ public class AttributeSwapMod implements ClientModInitializer {
                 resetCombo();
                 resetTntCartState();
                 resetEmergencySupplyState();
+                modeSwapHistory.clear();
                 pearlDoubleClickTimer = 0;
                 pendingWindChargeUse = false;
                 wasHoldingBowUse = false;
                 bowHoldTicks = 0;
                 wasFallFlying = false;
                 pendingChestplateRestoreOnLand = false;
+                hudTrackedTarget = null;
+                hudHoldTicks = 0;
                 return;
             }
 
+            updateHudTrackedTarget(client);
             tickEmergencyAlertAndSupply(client);
             checkAutoChestplateOnGround(client);
             checkBowReleaseTrigger(client);
@@ -237,8 +249,329 @@ public class AttributeSwapMod implements ClientModInitializer {
         });
     }
 
+    private void handleExclusivePresetToggle(Minecraft client, int targetPreset) {
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+        boolean was1 = cfg.enabled1;
+        boolean was2 = cfg.enabled2;
+        boolean was3 = cfg.enabled3;
+
+        boolean nextState = (targetPreset == 1 && !was1)
+                || (targetPreset == 2 && !was2)
+                || (targetPreset == 3 && !was3);
+
+        boolean restoredAny = false;
+        if (was1) restoredAny |= restoreSwappedItemsForMode(client, 1);
+        if (was2) restoredAny |= restoreSwappedItemsForMode(client, 2);
+        if (was3) restoredAny |= restoreSwappedItemsForMode(client, 3);
+
+        cfg.enabled1 = (targetPreset == 1) && nextState;
+        cfg.enabled2 = (targetPreset == 2) && nextState;
+        cfg.enabled3 = (targetPreset == 3) && nextState;
+
+        boolean equipped = false;
+        if (nextState) {
+            equipped = autoEquipForCombatPreset(client, targetPreset);
+            String targetName = getPresetName(targetPreset);
+            if (!isPresetElytraMode(targetName)) {
+                pendingChestplateRestoreOnLand = true;
+            }
+        }
+
+        String name = getPresetName(targetPreset);
+        onPresetToggled(client, name, nextState, true, nextState ? equipped : restoredAny);
+    }
+
+    private String getPresetName(int presetIndex) {
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+        return switch (presetIndex) {
+            case 1 -> cfg.name1;
+            case 2 -> cfg.name2;
+            case 3 -> cfg.name3;
+            case 4 -> cfg.name4;
+            default -> "预设";
+        };
+    }
+
+    private boolean restoreSwappedItemsForMode(Minecraft client, int modeIndex) {
+        List<SwapRecord> records = modeSwapHistory.remove(modeIndex);
+        if (records == null || records.isEmpty()) return false;
+
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null) return false;
+
+        int syncId = player.inventoryMenu.containerId;
+        for (int i = records.size() - 1; i >= 0; i--) {
+            SwapRecord rec = records.get(i);
+            int hotbarContainerSlot = 36 + rec.hotbarSlot;
+            clickContainerSlot(client, syncId, rec.backpackSlot, 0, ContainerInput.PICKUP);
+            clickContainerSlot(client, syncId, hotbarContainerSlot, 0, ContainerInput.PICKUP);
+            if (!player.inventoryMenu.getCarried().isEmpty()) {
+                clickContainerSlot(client, syncId, rec.backpackSlot, 0, ContainerInput.PICKUP);
+            }
+        }
+        return true;
+    }
+
     // =========================================================================
-    //  智能低耐久 / 残血预警（仅屏幕中央上方提醒） + 单击热键切食物/经验瓶与自动还原
+    //  简易动态血条 + 护甲银条 + 材质外发光边框 HUD（由 GuiHudMixin 直接驱动渲染）
+    // =========================================================================
+
+    private void updateHudTrackedTarget(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null || client.level == null) {
+            hudTrackedTarget = null;
+            return;
+        }
+
+        LivingEntity aimed = findBestTargetNearCrosshair(client, player, 24.0);
+        if (aimed != null) {
+            if (hudTrackedTarget != aimed) {
+                hudTrackedTarget = aimed;
+                float initRatio = Mth.clamp(aimed.getHealth() / Math.max(1.0f, aimed.getMaxHealth()), 0.0f, 1.0f);
+                displayedHealthRatio = initRatio;
+                damageTrailRatio = initRatio;
+            }
+            hudHoldTicks = 40;
+        } else if (hudHoldTicks > 0) {
+            hudHoldTicks--;
+            if (hudHoldTicks == 0 || hudTrackedTarget == null || !hudTrackedTarget.isAlive() || hudTrackedTarget.isRemoved()) {
+                hudTrackedTarget = null;
+            }
+        } else {
+            hudTrackedTarget = null;
+        }
+    }
+
+    private LivingEntity findBestTargetNearCrosshair(Minecraft client, LocalPlayer player, double maxDistance) {
+        if (client.hitResult instanceof EntityHitResult directHit
+                && directHit.getEntity() instanceof LivingEntity living
+                && isValidHudTarget(player, living)) {
+            return living;
+        }
+
+        Vec3 eyePos = player.getEyePosition(1.0f);
+        Vec3 lookVec = player.getViewVector(1.0f).normalize();
+        Vec3 endPos = eyePos.add(lookVec.scale(maxDistance));
+        AABB searchBox = player.getBoundingBox().expandTowards(lookVec.scale(maxDistance)).inflate(2.5);
+
+        EntityHitResult rayHit = ProjectileUtil.getEntityHitResult(
+                player,
+                eyePos,
+                endPos,
+                searchBox,
+                e -> e instanceof LivingEntity living && isValidHudTarget(player, living),
+                maxDistance * maxDistance
+        );
+        if (rayHit != null && rayHit.getEntity() instanceof LivingEntity living) {
+            return living;
+        }
+
+        LivingEntity bestCandidate = null;
+        double bestScore = Double.MAX_VALUE;
+        List<Entity> nearby = client.level.getEntities(player, searchBox,
+                e -> e instanceof LivingEntity living && isValidHudTarget(player, living));
+
+        for (Entity entity : nearby) {
+            LivingEntity living = (LivingEntity) entity;
+            Vec3 targetCenter = living.getBoundingBox().getCenter();
+            Vec3 toTarget = targetCenter.subtract(eyePos);
+            double dist = toTarget.length();
+            if (dist < 0.1 || dist > maxDistance) continue;
+
+            double dot = lookVec.dot(toTarget.normalize());
+            if (dot >= 0.848 && player.hasLineOfSight(living)) {
+                double anglePenalty = (1.0 - dot) * 45.0;
+                double score = anglePenalty + dist * 0.25;
+                if (score < bestScore) {
+                    bestScore = score;
+                    bestCandidate = living;
+                }
+            }
+        }
+        return bestCandidate;
+    }
+
+    private boolean isValidHudTarget(LocalPlayer player, LivingEntity living) {
+        return living != player
+                && living.isAlive()
+                && !living.isRemoved()
+                && !(living instanceof ArmorStand)
+                && !living.isInvisibleTo(player);
+    }
+
+    public static void renderTargetHealthBarHud(GuiGraphics graphics, DeltaTracker deltaTracker) {
+        Minecraft client = Minecraft.getInstance();
+        if (client.player == null || client.options.hideGui || hudTrackedTarget == null) return;
+        if (!hudTrackedTarget.isAlive() || hudTrackedTarget.isRemoved()) return;
+
+        LivingEntity target = hudTrackedTarget;
+        float maxHealth = Math.max(1.0f, target.getMaxHealth());
+        float curHealth = Mth.clamp(target.getHealth(), 0.0f, maxHealth);
+        float actualRatio = curHealth / maxHealth;
+
+        displayedHealthRatio = Mth.lerp(0.22f, displayedHealthRatio, actualRatio);
+        if (damageTrailRatio < displayedHealthRatio) {
+            damageTrailRatio = displayedHealthRatio;
+        } else {
+            damageTrailRatio = Mth.lerp(0.08f, damageTrailRatio, displayedHealthRatio);
+        }
+
+        int screenWidth = graphics.guiWidth();
+        int screenHeight = graphics.guiHeight();
+
+        int barWidth = 96;
+        int barHeight = 9;
+        int barX = (screenWidth - barWidth) / 2 + 4;
+        int barY = screenHeight / 2 - 28;
+
+        int armorValue = target.getArmorValue();
+        boolean hasArmor = armorValue > 0 || hasAnyArmorEquipped(target);
+        int glowBorderColor = getArmorMaterialGlowColor(target);
+
+        if (hasArmor && glowBorderColor != 0) {
+            int outerGlow = (glowBorderColor & 0x00FFFFFF) | 0x66000000;
+            int innerGlow = (glowBorderColor & 0x00FFFFFF) | 0xEE000000;
+            graphics.fill(barX - 3, barY - 3, barX + barWidth + 3, barY + barHeight + 3, outerGlow);
+            graphics.fill(barX - 2, barY - 2, barX + barWidth + 2, barY + barHeight + 2, innerGlow);
+        }
+
+        graphics.fill(barX - 1, barY - 1, barX + barWidth + 1, barY + barHeight + 1, 0xFF101010);
+        graphics.fill(barX, barY, barX + barWidth, barY + barHeight, 0xCC1E1E1E);
+
+        int trailWidth = Math.round(barWidth * Mth.clamp(damageTrailRatio, 0.0f, 1.0f));
+        if (trailWidth > 0) {
+            graphics.fill(barX, barY, barX + trailWidth, barY + barHeight, 0xDDFFFFFF);
+        }
+
+        int fillWidth = Math.round(barWidth * Mth.clamp(displayedHealthRatio, 0.0f, 1.0f));
+        if (fillWidth > 0) {
+            int mainColor;
+            int topHighlightColor;
+            if (hasArmor) {
+                mainColor = lerpRgbColor(0xFF9EA8B3, 0xFFDCE4EC, displayedHealthRatio);
+                topHighlightColor = 0x55FFFFFF;
+            } else {
+                if (displayedHealthRatio > 0.5f) {
+                    float t = (displayedHealthRatio - 0.5f) * 2.0f;
+                    mainColor = lerpRgbColor(0xFFE6C229, 0xFF39C848, t);
+                } else {
+                    float t = displayedHealthRatio * 2.0f;
+                    mainColor = lerpRgbColor(0xFFE03131, 0xFFE6C229, t);
+                }
+                topHighlightColor = 0x44FFFFFF;
+            }
+            graphics.fill(barX, barY, barX + fillWidth, barY + barHeight, mainColor);
+            graphics.fill(barX, barY, barX + fillWidth, barY + 2, topHighlightColor);
+        }
+
+        if (hasArmor) {
+            int armorBarY = barY + barHeight + 1;
+            int armorBarHeight = 3;
+            float armorRatio = Mth.clamp(armorValue / 20.0f, 0.0f, 1.0f);
+            int armorFill = Math.round(barWidth * armorRatio);
+            graphics.fill(barX - 1, armorBarY, barX + barWidth + 1, armorBarY + armorBarHeight + 1, 0xFF101010);
+            graphics.fill(barX, armorBarY, barX + barWidth, armorBarY + armorBarHeight, 0xBB25282C);
+            if (armorFill > 0) {
+                graphics.fill(barX, armorBarY, barX + armorFill, armorBarY + armorBarHeight, 0xFFE5ECF4);
+            }
+        }
+
+        int heartX = barX - 12;
+        int heartY = barY + 1;
+        drawPixelHeart(graphics, heartX, heartY, hasArmor);
+
+        int displayHpInt = Math.max(1, Mth.ceil(curHealth));
+        if (curHealth <= 0.0f) displayHpInt = 0;
+        String hpText = String.valueOf(displayHpInt);
+        graphics.drawString(client.font, hpText, barX + barWidth + 4, barY + 1, 0xFFFFFFFF, true);
+    }
+
+    private static void drawPixelHeart(GuiGraphics graphics, int x, int y, boolean silverTrim) {
+        int outline = silverTrim ? 0xFFD8E2EC : 0xFF141414;
+        graphics.fill(x + 1, y, x + 3, y + 1, outline);
+        graphics.fill(x + 4, y, x + 6, y + 1, outline);
+        graphics.fill(x, y + 1, x + 7, y + 4, outline);
+        graphics.fill(x + 1, y + 4, x + 6, y + 5, outline);
+        graphics.fill(x + 2, y + 5, x + 5, y + 6, outline);
+        graphics.fill(x + 3, y + 6, x + 4, y + 7, outline);
+
+        graphics.fill(x + 1, y + 1, x + 3, y + 3, 0xFFE52525);
+        graphics.fill(x + 4, y + 1, x + 6, y + 3, 0xFFE52525);
+        graphics.fill(x + 1, y + 3, x + 6, y + 4, 0xFFC91A1A);
+        graphics.fill(x + 2, y + 4, x + 5, y + 5, 0xFFC91A1A);
+        graphics.fill(x + 3, y + 5, x + 4, y + 6, 0xFFA81212);
+        graphics.fill(x + 1, y + 1, x + 2, y + 2, 0xFFFF8A8A);
+    }
+
+    private static boolean hasAnyArmorEquipped(LivingEntity entity) {
+        return !entity.getItemBySlot(EquipmentSlot.HEAD).isEmpty()
+                || !entity.getItemBySlot(EquipmentSlot.CHEST).isEmpty()
+                || !entity.getItemBySlot(EquipmentSlot.LEGS).isEmpty()
+                || !entity.getItemBySlot(EquipmentSlot.FEET).isEmpty();
+    }
+
+    private static int getArmorMaterialGlowColor(LivingEntity entity) {
+        EquipmentSlot[] slots = new EquipmentSlot[]{
+                EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
+        };
+        int bestRank = 0;
+        int bestColor = 0;
+
+        for (EquipmentSlot slot : slots) {
+            ItemStack stack = entity.getItemBySlot(slot);
+            if (stack.isEmpty()) continue;
+            Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+            if (id == null) continue;
+            String path = id.getPath();
+
+            int rank = 0;
+            int color = 0;
+            if (path.startsWith("netherite_")) {
+                rank = 6;
+                color = 0xFFB84DFF;
+            } else if (path.startsWith("diamond_")) {
+                rank = 5;
+                color = 0xFF2CE6FF;
+            } else if (path.startsWith("iron_")) {
+                rank = 4;
+                color = 0xFFE6EEF8;
+            } else if (path.startsWith("golden_")) {
+                rank = 3;
+                color = 0xFFFFD43B;
+            } else if (path.startsWith("chainmail_") || path.startsWith("copper_")) {
+                rank = 2;
+                color = 0xFF94A3B8;
+            } else if (path.startsWith("leather_") || stack.is(Items.TURTLE_HELMET)) {
+                rank = 1;
+                color = 0xFFE08E45;
+            }
+
+            if (rank > bestRank) {
+                bestRank = rank;
+                bestColor = color;
+            }
+        }
+        return bestColor;
+    }
+
+    private static int lerpRgbColor(int colorStart, int colorEnd, float t) {
+        float clamped = Mth.clamp(t, 0.0f, 1.0f);
+        int r1 = (colorStart >> 16) & 0xFF;
+        int g1 = (colorStart >> 8) & 0xFF;
+        int b1 = colorStart & 0xFF;
+
+        int r2 = (colorEnd >> 16) & 0xFF;
+        int g2 = (colorEnd >> 8) & 0xFF;
+        int b2 = colorEnd & 0xFF;
+
+        int r = Math.round(r1 + (r2 - r1) * clamped);
+        int g = Math.round(g1 + (g2 - g1) * clamped);
+        int b = Math.round(b1 + (b2 - b1) * clamped);
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
+
+    // =========================================================================
+    //  智能低耐久 / 残血预警 + 单击热键切食物/经验瓶与自动还原
     // =========================================================================
 
     private void tickEmergencyAlertAndSupply(Minecraft client) {
@@ -246,9 +579,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (player == null) return;
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
 
-        // 1. 如果当前正处于应急补给模式（吃食物或丢经验瓶），持续监测是否已完成恢复或用完材料
         if (supplyMode == 1) {
-            // 食物回血模式：血量回满（>= 96% 最大生命值）或身上已无目标食物时，自动归位
             boolean healthFull = player.getHealth() >= player.getMaxHealth() - 0.5f;
             boolean hasAnyFoodLeft = hasAnyEmergencyFood(player);
             if (healthFull || !hasAnyFoodLeft) {
@@ -256,7 +587,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
             return;
         } else if (supplyMode == 2) {
-            // 经验瓶修甲模式：所有装备均已恢复到健康耐久比例（默认 65%）或经验瓶全部用完时，自动归位
             boolean armorHealthy = areAllEquipmentsAbovePercent(player, cfg.healthyDurabilityPercent);
             boolean hasXpLeft = hasAnyItem(player, s -> s.is(Items.EXPERIENCE_BOTTLE));
             if (armorHealthy || !hasXpLeft) {
@@ -268,7 +598,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             return;
         }
 
-        // 2. 未触发补给时，仅做屏幕中央上方（Overlay）警报提示，绝不主动切手
         if (!cfg.emergencyAlertEnabled) return;
 
         if (alertCooldownTicks > 0) {
@@ -307,7 +636,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (player == null || client.gameMode == null) return;
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
 
-        // 如果已经在补给模式中再次按下热键，手动提前取消并还原原物品
         if (supplyMode != 0) {
             restoreAfterEmergencySupply(client, "§e已手动取消补给，切回原装备");
             return;
@@ -318,35 +646,26 @@ public class AttributeSwapMod implements ClientModInitializer {
         LowDurabilityInfo lowGear = findLowestDurabilityGear(player, cfg.lowDurabilityPercent);
         boolean needRepair = lowGear != null || !areAllEquipmentsAbovePercent(player, cfg.healthyDurabilityPercent);
 
-        // 最高优先级：同时缺血和低耐久，或者处于残血状态 -> 优先切换食物（金苹果 > 金胡萝卜）
         if (isLowHealth || (needHealth && hasAnyEmergencyFood(player) && lowGear == null)) {
-            if (activateSupplyItem(client, 1, "食物")) {
+            if (activateSupplyItem(client, 1)) {
                 return;
             }
         }
 
-        // 第二优先级：护甲/装备耐久低 -> 切换经验瓶
         if (needRepair) {
-            if (activateSupplyItem(client, 2, "经验瓶")) {
+            if (activateSupplyItem(client, 2)) {
                 return;
             }
         }
 
-        // 兜底：如果血不满但没低耐久，也允许按热键快速切食物
-        if (needHealth && activateSupplyItem(client, 1, "食物")) {
+        if (needHealth && activateSupplyItem(client, 1)) {
             return;
         }
 
         player.sendOverlayMessage(Component.literal("§7[应急补给] 当前状态健康或背包无可用补给品"));
     }
 
-    /**
-     * 激活补给物品：
-     * - 食物模式 (mode=1) 严格按优先级查找：附魔金苹果 -> 普通金苹果 -> 金胡萝卜
-     * - 经验瓶模式 (mode=2) 查找：经验瓶 (Experience Bottle)
-     * 优先在快捷栏 1-9 直接选中（不动背包）；若快捷栏没有，则从背包换入目标热键格并切过去。
-     */
-    private boolean activateSupplyItem(Minecraft client, int targetMode, String label) {
+    private boolean activateSupplyItem(Minecraft client, int targetMode) {
         LocalPlayer player = client.player;
         if (player == null) return false;
         Inventory inv = player.getInventory();
@@ -356,12 +675,10 @@ public class AttributeSwapMod implements ClientModInitializer {
         int foundBackpackSlot = -1;
 
         if (targetMode == 1) {
-            // 食物优先级 1：附魔金苹果 / 普通金苹果
             foundHotbarSlot = findInHotbar(inv, s -> s.is(Items.ENCHANTED_GOLDEN_APPLE) || s.is(Items.GOLDEN_APPLE));
             if (foundHotbarSlot < 0) {
                 foundBackpackSlot = findInBackpack(inv, s -> s.is(Items.ENCHANTED_GOLDEN_APPLE) || s.is(Items.GOLDEN_APPLE));
             }
-            // 食物优先级 2：金胡萝卜
             if (foundHotbarSlot < 0 && foundBackpackSlot < 0) {
                 foundHotbarSlot = findInHotbar(inv, s -> s.is(Items.GOLDEN_CARROT));
                 if (foundHotbarSlot < 0) {
@@ -369,7 +686,6 @@ public class AttributeSwapMod implements ClientModInitializer {
                 }
             }
         } else {
-            // 经验瓶
             foundHotbarSlot = findInHotbar(inv, s -> s.is(Items.EXPERIENCE_BOTTLE));
             if (foundHotbarSlot < 0) {
                 foundBackpackSlot = findInBackpack(inv, s -> s.is(Items.EXPERIENCE_BOTTLE));
@@ -385,7 +701,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         supplyMode = targetMode;
 
         if (foundHotbarSlot >= 0) {
-            // 快捷栏 1-9 已经有该物品，直接切换过去，不交换背包
             supplyTargetHotbarSlot = foundHotbarSlot;
             supplySwappedBackpackSlot = -1;
             syncSlotToServer(client, foundHotbarSlot);
@@ -394,7 +709,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             return true;
         }
 
-        // 快捷栏没有，从背包换入目标热键栏位
         int targetSlot = (cfg.supplyHotbarSlot >= 1 && cfg.supplyHotbarSlot <= 9)
                 ? (cfg.supplyHotbarSlot - 1)
                 : supplyOriginalHotbarSlot;
@@ -412,7 +726,6 @@ public class AttributeSwapMod implements ClientModInitializer {
     private void restoreAfterEmergencySupply(Minecraft client, String tipMessage) {
         LocalPlayer player = client.player;
         if (player != null) {
-            // 如果之前是从背包置换过来的，把热键格与原背包格换回原位
             if (supplySwappedBackpackSlot >= 0 && supplyTargetHotbarSlot >= 0) {
                 swapBackpackAndHotbarSlot(client, supplySwappedBackpackSlot, supplyTargetHotbarSlot);
             }
@@ -538,7 +851,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  原有容器点击、自动胸甲、连招切装与瞬爆矿车逻辑
+    //  原有容器点击、自动胸甲、连招切装（含开关自动还原）与瞬爆矿车逻辑
     // =========================================================================
 
     private void clickContainerSlot(Minecraft client, int syncId, int slotId, int button, ContainerInput inputType) {
@@ -675,36 +988,36 @@ public class AttributeSwapMod implements ClientModInitializer {
         boolean wantWindInB = lowerName.contains("wind") || lowerName.contains("风");
 
         if (isElytraMode) {
-            if (forceSwapIntoHotbar(client, slotA, this::isElytraOrChestplate)) swappedAny = true;
+            if (forceSwapIntoHotbar(client, presetIndex, slotA, this::isElytraOrChestplate)) swappedAny = true;
         } else if (wantSpearInA) {
-            if (forceSwapIntoHotbar(client, slotA, this::isSpearItem)) {
+            if (forceSwapIntoHotbar(client, presetIndex, slotA, this::isSpearItem)) {
                 swappedAny = true;
-            } else if (forceSwapIntoHotbar(client, slotA, s -> s.is(Items.MACE))) {
+            } else if (forceSwapIntoHotbar(client, presetIndex, slotA, s -> s.is(Items.MACE))) {
                 swappedAny = true;
             }
         } else {
-            if (forceSwapIntoHotbar(client, slotA, s -> s.is(Items.MACE))) {
+            if (forceSwapIntoHotbar(client, presetIndex, slotA, s -> s.is(Items.MACE))) {
                 swappedAny = true;
-            } else if (forceSwapIntoHotbar(client, slotA, this::isSwordOrAxe)) {
+            } else if (forceSwapIntoHotbar(client, presetIndex, slotA, this::isSwordOrAxe)) {
                 swappedAny = true;
             }
         }
 
         if (slotB >= 0 && slotB < 9 && slotB != slotA) {
             if (wantWindInB) {
-                if (forceSwapIntoHotbar(client, slotB, s -> s.is(Items.WIND_CHARGE))) swappedAny = true;
+                if (forceSwapIntoHotbar(client, presetIndex, slotB, s -> s.is(Items.WIND_CHARGE))) swappedAny = true;
             } else if (wantMaceInB) {
-                if (forceSwapIntoHotbar(client, slotB, s -> s.is(Items.MACE))) {
+                if (forceSwapIntoHotbar(client, presetIndex, slotB, s -> s.is(Items.MACE))) {
                     swappedAny = true;
-                } else if (forceSwapIntoHotbar(client, slotB, s -> s.is(Items.WIND_CHARGE))) {
+                } else if (forceSwapIntoHotbar(client, presetIndex, slotB, s -> s.is(Items.WIND_CHARGE))) {
                     swappedAny = true;
                 }
             } else if (isElytraMode) {
-                if (forceSwapIntoHotbar(client, slotB, s -> s.is(Items.MACE))) swappedAny = true;
+                if (forceSwapIntoHotbar(client, presetIndex, slotB, s -> s.is(Items.MACE))) swappedAny = true;
             } else {
-                if (forceSwapIntoHotbar(client, slotB, s -> s.is(Items.WIND_CHARGE))) {
+                if (forceSwapIntoHotbar(client, presetIndex, slotB, s -> s.is(Items.WIND_CHARGE))) {
                     swappedAny = true;
-                } else if (forceSwapIntoHotbar(client, slotB, this::isSwordOrAxe)) {
+                } else if (forceSwapIntoHotbar(client, presetIndex, slotB, this::isSwordOrAxe)) {
                     swappedAny = true;
                 }
             }
@@ -721,19 +1034,19 @@ public class AttributeSwapMod implements ClientModInitializer {
         boolean swappedAny = false;
 
         if (cfg.bowSlot4 >= 1 && cfg.bowSlot4 <= 9) {
-            if (forceSwapIntoHotbar(client, cfg.bowSlot4 - 1, s -> s.is(Items.BOW))) {
+            if (forceSwapIntoHotbar(client, 4, cfg.bowSlot4 - 1, s -> s.is(Items.BOW))) {
                 swappedAny = true;
             }
         }
 
         if (cfg.railSlot4 >= 1 && cfg.railSlot4 <= 9) {
-            if (forceSwapIntoHotbar(client, cfg.railSlot4 - 1, this::isRailItem)) {
+            if (forceSwapIntoHotbar(client, 4, cfg.railSlot4 - 1, this::isRailItem)) {
                 swappedAny = true;
             }
         }
 
         if (cfg.tntCartSlot4 >= 1 && cfg.tntCartSlot4 <= 9) {
-            if (forceSwapIntoHotbar(client, cfg.tntCartSlot4 - 1, s -> s.is(Items.TNT_MINECART))) {
+            if (forceSwapIntoHotbar(client, 4, cfg.tntCartSlot4 - 1, s -> s.is(Items.TNT_MINECART))) {
                 swappedAny = true;
             }
         }
@@ -741,7 +1054,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         return swappedAny;
     }
 
-    private boolean forceSwapIntoHotbar(Minecraft client, int targetHotbarSlot, Predicate<ItemStack> matcher) {
+    private boolean forceSwapIntoHotbar(Minecraft client, int modeIndex, int targetHotbarSlot, Predicate<ItemStack> matcher) {
         LocalPlayer player = client.player;
         if (player == null || client.gameMode == null || targetHotbarSlot < 0 || targetHotbarSlot >= 9) {
             return false;
@@ -771,6 +1084,9 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (!player.inventoryMenu.getCarried().isEmpty()) {
             clickContainerSlot(client, syncId, backpackSlot, 0, ContainerInput.PICKUP);
         }
+
+        modeSwapHistory.computeIfAbsent(modeIndex, k -> new ArrayList<>())
+                .add(new SwapRecord(targetHotbarSlot, backpackSlot));
         return true;
     }
 
@@ -941,7 +1257,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private void tryStartCombo(Minecraft client) {
-        if (supplyMode != 0) return; // 应急吃食物/丢经验瓶期间不触发自动切武器
+        if (supplyMode != 0) return;
         Player player = client.player;
         if (player == null) return;
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
@@ -1022,16 +1338,19 @@ public class AttributeSwapMod implements ClientModInitializer {
         comboStage = 0; stageTimer = 0; attackSlot = -1; returnSlot = -1;
     }
 
-    private void onPresetToggled(Minecraft client, String presetName, boolean enabled, boolean exclusiveGroup, boolean autoEquipped) {
+    private void onPresetToggled(Minecraft client, String presetName, boolean enabled, boolean exclusiveGroup, boolean swappedOrRestored) {
         if (exclusiveGroup) resetCombo();
         AttributeSwapConfig.save();
         sendEnabledState();
         if (client.player != null) {
             String displayName = (presetName == null || presetName.isBlank()) ? "未命名预设" : presetName;
             String suffix = exclusiveGroup ? "（已自动关闭其他模式）" : "";
-            String equipTip = autoEquipped ? " §e[已自动从背包配装]" : "";
+            String equipTip = "";
+            if (swappedOrRestored) {
+                equipTip = enabled ? " §e[已自动从背包配装]" : " §b[已自动还原原本快捷栏装备]";
+            }
             client.player.sendOverlayMessage(
-                    Component.literal("§6[" + displayName + "] §f" + (enabled ? "§a已开启" + suffix + equipTip : "§c已关闭"))
+                    Component.literal("§6[" + displayName + "] §f" + (enabled ? "§a已开启" + suffix + equipTip : "§c已关闭" + equipTip))
             );
         }
     }
