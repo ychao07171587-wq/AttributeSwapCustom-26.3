@@ -37,6 +37,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
@@ -452,7 +453,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             changed |= ensureItemInSlotFromBackpack(client, cartSlot, s -> s.is(Items.TNT_MINECART));
         }
 
-        // 3. 当前战斗模式武器按附魔优先级覆盖：Mode 3 优先 Breach，Mode 1/2/4 优先 Density
+        // 3. 当前战斗模式武器同步
         if (cfg.enabled1) {
             changed |= ensureModeWeaponsAvailable(client, 1);
         } else if (cfg.enabled2) {
@@ -474,12 +475,15 @@ public class AttributeSwapMod implements ClientModInitializer {
         boolean changed = false;
 
         if (modeIndex == 1) {
+            // Mode 1: 严格尊重配置的 4=Spear, 9=Wind Charge (Spear Dashing)，绝不用重锤顶掉风弹
             if (findInHotbar(inv, this::isSpearItem) < 0) {
                 int slotA = Mth.clamp(cfg.primarySlot1 - 1, 0, 8);
                 changed |= ensureItemInSlotFromBackpack(client, slotA, this::isSpearItem);
             }
             int slotB = Mth.clamp(cfg.secondarySlot1 - 1, 0, 8);
-            changed |= ensurePreferredMaceInSlot(client, slotB, "density");
+            if (!inv.getItem(slotB).is(Items.WIND_CHARGE)) {
+                changed |= ensureItemInSlotFromBackpack(client, slotB, s -> s.is(Items.WIND_CHARGE));
+            }
         } else if (modeIndex == 2) {
             int slotB = Mth.clamp(cfg.secondarySlot2 - 1, 0, 8);
             changed |= ensurePreferredMaceInSlot(client, slotB, "density");
@@ -569,7 +573,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  智能自动落地水 (Auto MLG Water Bucket) —— 不干扰 Spear/Elytra/Trident Mace
+    //  智能自动落地水 (Auto MLG Water Bucket) —— 离地 5.0 格放水、落地秒收
     // =========================================================================
 
     private void tickAutoMlg(Minecraft client) {
@@ -611,10 +615,12 @@ public class AttributeSwapMod implements ClientModInitializer {
             return;
         }
 
-        // 2. 开关与高空 PvP 模式防冲突检查
+        // 2. 开关与高空 PvP 模式防冲突检查（仅在鞘翅滑翔/激流窗口/手持重锤俯冲/连招中避让）
         if (!cfg.autoMlgEnabled || !client.mouseHandler.isMouseGrabbed()) return;
-        if (cfg.enabled1 || cfg.enabled2 || cfg.enabled4) return;
         if (player.isFallFlying() || riptideBoostWindowTicks > 0 || comboStage != 0 || tntCartStage != 0 || supplyMode != 0) {
+            return;
+        }
+        if ((cfg.enabled1 || cfg.enabled2 || cfg.enabled4) && player.getMainHandItem().is(Items.MACE)) {
             return;
         }
         if (player.onGround() || player.isInWater() || player.isInLava() || player.getAbilities().flying) {
@@ -626,12 +632,12 @@ public class AttributeSwapMod implements ClientModInitializer {
         float estimatedDamage = estimateFallDamage(player);
         if (estimatedDamage < cfg.autoMlgMinDamage) return;
 
-        // 4. 检测脚下方块距离（在快落地、距离地面 <= 3.8 格时才触发）
-        BlockHitResult groundHit = findGroundBelowPlayer(client, player, 3.8);
+        // 4. 检测脚下方块距离（放宽至 5.0 格，防止高空自由落体速度过快漏判）
+        BlockHitResult groundHit = findGroundBelowPlayer(client, player, 5.0);
         if (groundHit == null) return;
 
         // 5. 判断是否在地狱（水桶会蒸发，优先使用细雪桶/蜘蛛网保命）
-        boolean isNetherLike = client.level.dimension() == net.minecraft.world.level.Level.NETHER;
+        boolean isNetherLike = client.level.dimension() == Level.NETHER;
         if (isNetherLike) {
             if (tryUseHotbarOrBackpackItem(client, s -> s.is(Items.POWDER_SNOW_BUCKET), groundHit, 2)) {
                 return;
@@ -1769,7 +1775,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         ItemStack stackA = player.getInventory().getItem(slotA);
         ItemStack stackB = (slotB >= 0 && slotB < 9) ? player.getInventory().getItem(slotB) : ItemStack.EMPTY;
 
-        // Mode 1: Spear Mace (优先 Density 重锤)
+        // Mode 1: Spear Dashing / Spear Mace (严格遵守你设置的 4 和 9 槽位，不乱找其他重锤)
         if (cfg.enabled1) {
             if (currentItem.is(Items.MACE)) {
                 if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) {
@@ -1781,8 +1787,7 @@ public class AttributeSwapMod implements ClientModInitializer {
                     return;
                 }
                 if (isSpearItem(stackA) && currentSlot != slotA && player.onGround()) {
-                    int windChargeSlot = findWindChargeSlot(player);
-                    syncSlotToServer(client, windChargeSlot >= 0 ? windChargeSlot : slotA);
+                    syncSlotToServer(client, slotB >= 0 && stackB.is(Items.WIND_CHARGE) ? slotB : slotA);
                     return;
                 }
                 return;
@@ -1790,14 +1795,12 @@ public class AttributeSwapMod implements ClientModInitializer {
 
             if (isSpearItem(stackA) || isSpearItem(stackB)) {
                 int spearSlot = isSpearItem(stackA) ? slotA : slotB;
-                int densityMace = findPreferredMaceSlot(player, "density");
-                int followUpSlot = (densityMace >= 0) ? densityMace : ((spearSlot == slotA) ? slotB : slotA);
+                int followUpSlot = (spearSlot == slotA) ? slotB : slotA;
                 syncSlotToServer(client, spearSlot);
                 if (followUpSlot >= 0 && followUpSlot < 9 && followUpSlot != spearSlot) {
                     attackSlot = spearSlot;
                     returnSlot = followUpSlot;
-                    int windChargeSlot = findWindChargeSlot(player);
-                    finalRestoreSlot = (windChargeSlot >= 0) ? windChargeSlot : currentSlot;
+                    finalRestoreSlot = currentSlot;
                     stageTimer = Math.max(1, cfg.attackDelayTicks);
                     comboStage = 3;
                 }
