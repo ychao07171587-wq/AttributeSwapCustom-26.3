@@ -176,6 +176,11 @@ public class ModMenuIntegration implements ModMenuApi {
             hudAndSupply.addEntry(entryBuilder.startFloatField(Component.literal("自动落地水触发阈值 (预计扣血点数)"), cfg.autoMlgMinDamage)
                     .setDefaultValue(4.0f).setMin(1.0f).setMax(20.0f)
                     .setSaveConsumer(val -> cfg.autoMlgMinDamage = val).build());
+            hudAndSupply.addEntry(entryBuilder.startIntSlider(
+                            Component.literal("空中静止接管阈值 (Ticks，20=1秒)"), cfg.autoMlgIdleOverrideTicks, 1, 40)
+                    .setDefaultValue(4)
+                    .setSaveConsumer(val -> cfg.autoMlgIdleOverrideTicks = val)
+                    .build());
 
             builder.setSavingRunnable(() -> {
                 AttributeSwapConfig.save();
