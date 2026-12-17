@@ -580,8 +580,9 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     // =========================================================================
     //  智能自动落地水 (Auto MLG)
-    //  - 空中静止/无操作超过 0.5 秒自动接管落地水（穿透武器与 Mode 1 保护）
-    //  - 落点水平距离 <= 1.5 格才放水（防视角只滑一半扔到远处）
+    //  - 可自定义空中静止/无操作接管时间阈值 (cfg.autoMlgIdleOverrideTicks)
+    //  - 高空动态检测距离 (5.5 ~ 9.5 格)，防高速下落穿模
+    //  - 落点水平距离 <= 1.8 格才放水（防视角只滑一半扔到远处）
     //  - 放水变空桶后，等你本人真正收回水变回 WATER_BUCKET 才切回原武器
     //  - 计入保护附魔 + 抗性提升，不会扣血就不触发
     //  - Mode 1 零干扰保护（Spear / Wind Charge / Mace）
@@ -656,7 +657,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         }
 
-        // 维护空中“静止/无操作”检测（超过 10 tick ≈ 0.5 秒没动视角且没按键 -> 判定为放弃操作，准备落地水）
+        // 维护空中“静止/无操作”检测（读取 cfg.autoMlgIdleOverrideTicks，默认 4 tick ≈ 0.2 秒）
         boolean hasAnyAction = player.onGround()
                 || player.isInWater()
                 || player.isInLava()
@@ -678,7 +679,8 @@ public class AttributeSwapMod implements ClientModInitializer {
         } else {
             airIdleTicks++;
         }
-        boolean isIdleOverride = airIdleTicks >= 10; // 0.5 秒完全没操作
+        int idleThreshold = Mth.clamp(cfg.autoMlgIdleOverrideTicks, 1, 40);
+        boolean isIdleOverride = airIdleTicks >= idleThreshold;
 
         // 2. 开关与防冲突检查（Mode 4 逻辑保持原样不动）
         if (!cfg.autoMlgEnabled || !client.mouseHandler.isMouseGrabbed()) return;
@@ -704,8 +706,10 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
         if (player.getDeltaMovement().y >= -0.25) return;
 
-        // 3. 检测脚下方块距离（5.0 格内触发）
-        BlockHitResult groundHit = findGroundBelowPlayer(client, player, 5.0);
+        // 3. 动态检测脚下方块距离：基础 5.5 格，速度越快触发越早（最高 9.5 格），防止极限速度穿模摔死
+        double fallSpeed = Math.abs(player.getDeltaMovement().y);
+        double dynamicCheckDist = Mth.clamp(5.5 + fallSpeed * 2.0, 5.5, 9.5);
+        BlockHitResult groundHit = findGroundBelowPlayer(client, player, dynamicCheckDist);
         if (groundHit == null) return;
 
         // 4. 计算算上保护附魔 + 抗性药水后的真正实际扣血：只要不会扣血（< 0.5 点），就不触发
@@ -713,7 +717,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         float estimatedDamage = estimateFallDamage(player, remainingDist);
         if (estimatedDamage < 0.5f) return;
 
-        // 4.5 视角落点校验：只有当准星真正对准你脚下附近（水平距离 <= 1.5 格）时才放水
+        // 4.5 视角落点校验：只有当准星真正对准你脚下附近（水平距离 <= 1.8 格）时才放水
         //     防止视角只滑了一半时把水放到远处，导致既扣血又要跑去捞水
         if (!(client.hitResult instanceof BlockHitResult aimedHit) || aimedHit.getType() != HitResult.Type.BLOCK) {
             return;
@@ -722,7 +726,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         double dx = (placePos.getX() + 0.5) - player.getX();
         double dz = (placePos.getZ() + 0.5) - player.getZ();
         double horizontalDistSq = dx * dx + dz * dz;
-        if (horizontalDistSq > 2.25) { // 1.5 * 1.5 = 2.25 格，超过脚下 1.5 格绝对不放水
+        if (horizontalDistSq > 3.24) { // 1.8 * 1.8 = 3.24 格，高速下落更稳
             return;
         }
 
@@ -738,7 +742,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             return;
         }
 
-        // 6. 正常维度：自动切出水桶 + useItem 放水（完全不改视角，且已确认水就在脚下 1.5 格内）
+        // 6. 正常维度：自动切出水桶 + useItem 放水（完全不改视角，且已确认水就在脚下 1.8 格内）
         tryUseHotbarOrBackpackItem(client, s -> s.is(Items.WATER_BUCKET), aimedHit, 1, false);
     }
 
