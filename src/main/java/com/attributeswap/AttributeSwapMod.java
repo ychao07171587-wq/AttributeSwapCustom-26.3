@@ -105,6 +105,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static int airIdleTicks = 0;
     private static float lastMlgYaw = 0.0f;
     private static float lastMlgPitch = 0.0f;
+    private static int emergencyLookDownTicks = 0; // 紧急低头甩视角触发的落地水准备窗口
 
     private static LivingEntity hudTrackedTarget = null;
     private static float displayedHealthRatio = 1.0f;
@@ -580,6 +581,7 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     // =========================================================================
     //  智能自动落地水 (Auto MLG)
+    //  - 紧急情况检测：只监测俯仰角 XRot 快速向下转动，立刻无视连招保护准备落地水
     //  - 可自定义空中静止/无操作接管时间阈值 (cfg.autoMlgIdleOverrideTicks)
     //  - 高空动态检测距离 (5.5 ~ 9.5 格)，防高速下落穿模
     //  - 落点水平距离 <= 1.8 格才放水（防视角只滑一半扔到远处）
@@ -657,6 +659,22 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         }
 
+        // === 新增：紧急情况检测（只监测俯仰角 XRot 快速向下转动） ===
+        float currentYaw = player.getYRot();
+        float currentPitch = player.getXRot();
+        // 在 Minecraft 中，往下看时 pitch (XRot) 会增大（正下方为 +90.0f）
+        float pitchDeltaDown = currentPitch - lastMlgPitch;
+
+        if (player.onGround() || player.isInWater() || player.isInLava()) {
+            emergencyLookDownTicks = 0;
+        } else if (pitchDeltaDown >= 18.0f && currentPitch >= 45.0f) {
+            // 单 tick 向下猛甩 >= 18°，且当前视角已经偏向下方（>= 45°）
+            // 立刻进入紧急落地水准备状态，持续 20 tick (1 秒)
+            emergencyLookDownTicks = 20;
+        } else if (emergencyLookDownTicks > 0) {
+            emergencyLookDownTicks--;
+        }
+
         // 维护空中“静止/无操作”检测（读取 cfg.autoMlgIdleOverrideTicks，默认 4 tick ≈ 0.2 秒）
         boolean hasAnyAction = player.onGround()
                 || player.isInWater()
@@ -668,11 +686,11 @@ public class AttributeSwapMod implements ClientModInitializer {
                 || client.options.keyDown.isDown()
                 || client.options.keyLeft.isDown()
                 || client.options.keyRight.isDown()
-                || Math.abs(player.getYRot() - lastMlgYaw) > 0.35f
-                || Math.abs(player.getXRot() - lastMlgPitch) > 0.35f;
+                || Math.abs(currentYaw - lastMlgYaw) > 0.35f
+                || Math.abs(currentPitch - lastMlgPitch) > 0.35f;
 
-        lastMlgYaw = player.getYRot();
-        lastMlgPitch = player.getXRot();
+        lastMlgYaw = currentYaw;
+        lastMlgPitch = currentPitch;
 
         if (hasAnyAction) {
             airIdleTicks = 0;
@@ -681,6 +699,8 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
         int idleThreshold = Mth.clamp(cfg.autoMlgIdleOverrideTicks, 1, 40);
         boolean isIdleOverride = airIdleTicks >= idleThreshold;
+        // 只要“静止接管”或“紧急快速低头”任一满足，就强制无视 Mode 1 / 风弹 / 长矛保护，直接准备落地水！
+        boolean forceMlgOverride = isIdleOverride || emergencyLookDownTicks > 0;
 
         // 2. 开关与防冲突检查（Mode 4 逻辑保持原样不动）
         if (!cfg.autoMlgEnabled || !client.mouseHandler.isMouseGrabbed()) return;
@@ -688,8 +708,8 @@ public class AttributeSwapMod implements ClientModInitializer {
             return;
         }
 
-        // 只有“没有处于静止接管状态”时，才保护 Mode 1 连招 / 手持重锤 / 长矛 / 风弹
-        if (!isIdleOverride) {
+        // 只有“既不是静止接管，也不是紧急快速低头”时，才保护 Mode 1 连招 / 手持重锤 / 长矛 / 风弹
+        if (!forceMlgOverride) {
             if (spearDashSafeTicks > 0) {
                 return;
             }
@@ -812,6 +832,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         autoMlgUsedBlockPlace = false;
         spearDashSafeTicks = 0;
         airIdleTicks = 0;
+        emergencyLookDownTicks = 0;
     }
 
     private float estimateFallDamage(LocalPlayer player, double remainingDistToGround) {
