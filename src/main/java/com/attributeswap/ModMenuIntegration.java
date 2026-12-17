@@ -1,5 +1,6 @@
 package com.attributeswap;
 
+import com.attributeswap.AttributeSwapConfig.LoadoutItem;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.terraformersmc.modmenu.api.ConfigScreenFactory;
 import com.terraformersmc.modmenu.api.ModMenuApi;
@@ -19,7 +20,43 @@ public class ModMenuIntegration implements ModMenuApi {
 
             ConfigEntryBuilder entryBuilder = builder.entryBuilder();
 
-            // 1. 常规与时序设置
+            // 1. 默认配装 (1-2) 自定义
+            ConfigCategory loadouts = builder.getOrCreateCategory(Component.literal("默认配装 (1-2)"));
+            loadouts.addEntry(entryBuilder.startIntSlider(
+                            Component.literal("当前启用配装 (1=前期 / 2=后期)"), cfg.activeLoadout, 1, 2)
+                    .setDefaultValue(2)
+                    .setSaveConsumer(val -> cfg.activeLoadout = val)
+                    .build());
+            loadouts.addEntry(entryBuilder.startKeyCodeField(
+                            Component.literal("切换默认配装快捷键"),
+                            InputConstants.Type.KEYBOARD.getOrCreate(cfg.loadoutSwitchKey))
+                    .setDefaultValue(InputConstants.Type.KEYBOARD.getOrCreate(InputConstants.KEY_O))
+                    .setKeySaveConsumer(key -> cfg.loadoutSwitchKey = key.getValue())
+                    .build());
+
+            for (int i = 0; i < 9; i++) {
+                final int slot = i;
+                loadouts.addEntry(entryBuilder.startEnumSelector(
+                                Component.literal("配装1 (前期) 格位 " + (i + 1)),
+                                LoadoutItem.class,
+                                cfg.getLoadoutItem(1, i))
+                        .setEnumNameProvider(e -> Component.literal(((LoadoutItem) e).displayName))
+                        .setSaveConsumer(val -> cfg.setLoadoutItem(1, slot, val))
+                        .build());
+            }
+
+            for (int i = 0; i < 9; i++) {
+                final int slot = i;
+                loadouts.addEntry(entryBuilder.startEnumSelector(
+                                Component.literal("配装2 (后期) 格位 " + (i + 1)),
+                                LoadoutItem.class,
+                                cfg.getLoadoutItem(2, i))
+                        .setEnumNameProvider(e -> Component.literal(((LoadoutItem) e).displayName))
+                        .setSaveConsumer(val -> cfg.setLoadoutItem(2, slot, val))
+                        .build());
+            }
+
+            // 2. 常规与时序设置
             ConfigCategory general = builder.getOrCreateCategory(Component.literal("常规与时序"));
             general.addEntry(entryBuilder.startIntSlider(
                             Component.literal("攻击前切换延迟 (Ticks)"), cfg.attackDelayTicks, 0, 10)
@@ -33,7 +70,7 @@ public class ModMenuIntegration implements ModMenuApi {
                     .setSaveConsumer(val -> cfg.postAttackHoldTicks = val)
                     .build());
 
-            // 2. 战斗预设 (Mode 1 ~ Mode 4)
+            // 3. 战斗预设 (Mode 1 ~ Mode 4)
             ConfigCategory modes = builder.getOrCreateCategory(Component.literal("战斗模式 (Mode 1-4)"));
 
             // Mode 1: Spear Mace
@@ -75,7 +112,7 @@ public class ModMenuIntegration implements ModMenuApi {
                     .setKeySaveConsumer(key -> cfg.key3 = key.getValue()).build());
             modes.addEntry(entryBuilder.startIntSlider(Component.literal("Mode 3 剑/斧槽位 (1-9)"), cfg.primarySlot3, 1, 9)
                     .setDefaultValue(1).setSaveConsumer(val -> cfg.primarySlot3 = val).build());
-            modes.addEntry(entryBuilder.startIntSlider(Component.literal("Mode 3 重锤槽位 (1-9)"), cfg.secondarySlot3, 1, 9)
+            modes.addEntry(entryBuilder.startIntSlider(Component.literal("Mode 3 破甲重锤槽位 (1-9)"), cfg.secondarySlot3, 1, 9)
                     .setDefaultValue(8).setSaveConsumer(val -> cfg.secondarySlot3 = val).build());
 
             // Mode 4: Trident Mace
@@ -92,7 +129,7 @@ public class ModMenuIntegration implements ModMenuApi {
             modes.addEntry(entryBuilder.startIntSlider(Component.literal("Mode 4 重锤槽位 (1-9)"), cfg.secondarySlot4, 1, 9)
                     .setDefaultValue(8).setSaveConsumer(val -> cfg.secondarySlot4 = val).build());
 
-            // 3. Mode 5 瞬爆矿车
+            // 4. Mode 5 瞬爆矿车
             ConfigCategory tntCategory = builder.getOrCreateCategory(Component.literal("Mode 5 瞬爆矿车"));
             tntCategory.addEntry(entryBuilder.startBooleanToggle(Component.literal("启用 Mode 5"), cfg.enabled5)
                     .setDefaultValue(false).setSaveConsumer(val -> cfg.enabled5 = val).build());
@@ -109,7 +146,7 @@ public class ModMenuIntegration implements ModMenuApi {
             tntCategory.addEntry(entryBuilder.startIntSlider(Component.literal("Mode 5 TNT矿车格位 (1-9)"), cfg.tntCartSlot5, 1, 9)
                     .setDefaultValue(7).setSaveConsumer(val -> cfg.tntCartSlot5 = val).build());
 
-            // 4. 头顶血条 HUD 与应急补给
+            // 5. 头顶血条 HUD 与应急补给
             ConfigCategory hudAndSupply = builder.getOrCreateCategory(Component.literal("血条 HUD 与应急补给"));
             hudAndSupply.addEntry(entryBuilder.startDoubleField(Component.literal("玩家血条显示距离 (格)"), cfg.playerHealthBarRange)
                     .setDefaultValue(20.0).setMin(1.0).setMax(64.0)
