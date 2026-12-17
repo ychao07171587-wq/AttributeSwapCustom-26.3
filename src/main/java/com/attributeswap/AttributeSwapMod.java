@@ -1,5 +1,6 @@
 package com.attributeswap;
 
+import com.attributeswap.AttributeSwapConfig.LoadoutItem;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -16,13 +17,14 @@ import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.decoration.ArmorStand;
@@ -31,9 +33,10 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.FireworkRocketEntity;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.inventory.ContainerInput;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.enchantment.Enchantment;
+import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
@@ -50,6 +53,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static KeyMapping toggleKey3;
     private static KeyMapping toggleKey4;
     private static KeyMapping toggleKey5;
+    private static KeyMapping loadoutSwitchKey;
     private static KeyMapping autoTntCartKey;
     private static KeyMapping emergencySupplyKey;
 
@@ -121,6 +125,9 @@ public class AttributeSwapMod implements ClientModInitializer {
         toggleKey5 = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.attributeswap.toggle5", InputConstants.Type.KEYBOARD, cfg.key5, category
         ));
+        loadoutSwitchKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.attributeswap.loadoutswitch", InputConstants.Type.KEYBOARD, cfg.loadoutSwitchKey, category
+        ));
         autoTntCartKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.attributeswap.autotntcart", InputConstants.Type.KEYBOARD, InputConstants.KEY_V, category
         ));
@@ -176,6 +183,9 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
             while (toggleKey5.consumeClick()) {
                 handleMode5Toggle(client);
+            }
+            while (loadoutSwitchKey.consumeClick()) {
+                handleLoadoutSwitch(client);
             }
 
             while (autoTntCartKey.consumeClick()) {
@@ -275,8 +285,67 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  智能按需配装
+    //  两套自定义 PvP 默认配装切换 + 智能 Breach / Density 重锤识别
     // =========================================================================
+
+    private void handleLoadoutSwitch(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null) return;
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+        cfg.activeLoadout = (cfg.activeLoadout == 1) ? 2 : 1;
+        AttributeSwapConfig.save();
+
+        boolean changed = syncHotbarToDefaultAndActiveModes(client);
+        String name = (cfg.activeLoadout == 1) ? "配装 1 (前期/无鞘翅)" : "配装 2 (后期/有鞘翅)";
+        String tip = changed ? " §e[已自动同步快捷栏]" : "";
+        player.sendOverlayMessage(Component.literal("§b[默认配装] §f已切换至 §a" + name + tip));
+    }
+
+    private Predicate<ItemStack> getMatcherForLoadoutItem(LoadoutItem item) {
+        return switch (item) {
+            case EMPTY -> null;
+            case SWORD -> s -> !s.isEmpty() && isItemPathEndingWith(s, "_sword");
+            case AXE -> s -> !s.isEmpty() && isItemPathEndingWith(s, "_axe");
+            case PICKAXE -> s -> !s.isEmpty() && isItemPathEndingWith(s, "_pickaxe");
+            case MACE -> s -> s.is(Items.MACE);
+            case MACE_BREACH -> s -> s.is(Items.MACE) && getEnchantmentLevel(s, "breach") > 0;
+            case MACE_DENSITY -> s -> s.is(Items.MACE) && getEnchantmentLevel(s, "density") > 0;
+            case SPEAR -> this::isSpearItem;
+            case TRIDENT -> s -> s.is(Items.TRIDENT);
+            case BOW -> s -> s.is(Items.BOW);
+            case SHIELD -> s -> s.is(Items.SHIELD);
+            case COBWEB -> s -> s.is(Items.COBWEB);
+            case WATER_BUCKET -> s -> s.is(Items.WATER_BUCKET);
+            case ELYTRA -> s -> s.is(Items.ELYTRA);
+            case FIREWORK -> s -> s.is(Items.FIREWORK_ROCKET);
+            case WIND_CHARGE -> s -> s.is(Items.WIND_CHARGE);
+            case ENDER_PEARL -> s -> s.is(Items.ENDER_PEARL);
+            case GOLDEN_APPLE -> s -> s.is(Items.GOLDEN_APPLE);
+            case ENCHANTED_GOLDEN_APPLE -> s -> s.is(Items.ENCHANTED_GOLDEN_APPLE);
+            case GOLDEN_CARROT -> s -> s.is(Items.GOLDEN_CARROT);
+            case RAIL -> this::isRailItem;
+            case TNT_MINECART -> s -> s.is(Items.TNT_MINECART);
+        };
+    }
+
+    private static boolean isItemPathEndingWith(ItemStack stack, String suffix) {
+        Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+        return id != null && id.getPath().endsWith(suffix);
+    }
+
+    private static int getEnchantmentLevel(ItemStack stack, String enchantKeyword) {
+        if (stack.isEmpty()) return 0;
+        ItemEnchantments enchantments = stack.get(DataComponents.ENCHANTMENTS);
+        if (enchantments == null || enchantments.isEmpty()) return 0;
+        for (var entry : enchantments.entrySet()) {
+            Holder<Enchantment> holder = entry.getKey();
+            String keyName = holder.unwrapKey().map(k -> k.identifier().getPath()).orElse("");
+            if (keyName.contains(enchantKeyword)) {
+                return entry.getIntValue();
+            }
+        }
+        return 0;
+    }
 
     private void handleCombatModeToggle(Minecraft client, int targetMode) {
         LocalPlayer player = client.player;
@@ -344,28 +413,38 @@ public class AttributeSwapMod implements ClientModInitializer {
         boolean changed = false;
 
         boolean mode5Active = cfg.enabled5;
-
         int bowSlot = (cfg.bowSlot5 >= 1 && cfg.bowSlot5 <= 9) ? (cfg.bowSlot5 - 1) : 2;
         int railSlot = (cfg.railSlot5 >= 1 && cfg.railSlot5 <= 9) ? (cfg.railSlot5 - 1) : 5;
         int cartSlot = (cfg.tntCartSlot5 >= 1 && cfg.tntCartSlot5 <= 9) ? (cfg.tntCartSlot5 - 1) : 6;
 
+        // 1. 先按当前选中的自定义默认配装（1 或 2）同步 9 个格位
+        for (int i = 0; i < 9; i++) {
+            if (mode5Active && (i == bowSlot || i == railSlot || i == cartSlot)) {
+                continue;
+            }
+            LoadoutItem desired = cfg.getLoadoutItem(cfg.activeLoadout, i);
+            Predicate<ItemStack> matcher = getMatcherForLoadoutItem(desired);
+            if (matcher != null) {
+                if (desired == LoadoutItem.MACE_BREACH) {
+                    changed |= ensureItemInSlotFromBackpack(client, i, matcher)
+                            || ensureItemInSlotFromBackpack(client, i, s -> s.is(Items.MACE));
+                } else if (desired == LoadoutItem.MACE_DENSITY) {
+                    changed |= ensureItemInSlotFromBackpack(client, i, matcher)
+                            || ensureItemInSlotFromBackpack(client, i, s -> s.is(Items.MACE));
+                } else {
+                    changed |= ensureItemInSlotFromBackpack(client, i, matcher);
+                }
+            }
+        }
+
+        // 2. Mode 5 覆盖弓/铁轨/TNT矿车
         if (mode5Active) {
             changed |= ensureItemInSlotFromBackpack(client, bowSlot, s -> s.is(Items.BOW));
             changed |= ensureItemInSlotFromBackpack(client, railSlot, this::isRailItem);
             changed |= ensureItemInSlotFromBackpack(client, cartSlot, s -> s.is(Items.TNT_MINECART));
-        } else {
-            changed |= restoreDefaultSlotIfNotOccupied(client, 2, Items.ELYTRA);
-            changed |= restoreDefaultSlotIfNotOccupied(client, 5, Items.GOLDEN_APPLE);
-            changed |= restoreDefaultSlotIfNotOccupied(client, 6, Items.GOLDEN_CARROT);
         }
 
-        changed |= restoreDefaultSlotIfNotOccupied(client, 0, Items.NETHERITE_SWORD);
-        changed |= restoreDefaultSlotIfNotOccupied(client, 1, Items.FIREWORK_ROCKET);
-        changed |= restoreDefaultSlotIfNotOccupied(client, 3, Items.NETHERITE_SPEAR);
-        changed |= restoreDefaultSlotIfNotOccupied(client, 4, Items.ENDER_PEARL);
-        changed |= restoreDefaultSlotIfNotOccupied(client, 7, Items.MACE);
-        changed |= restoreDefaultSlotIfNotOccupied(client, 8, Items.WIND_CHARGE);
-
+        // 3. 当前战斗模式武器按附魔优先级覆盖：Mode 3 优先 Breach，Mode 1/2/4 优先 Density
         if (cfg.enabled1) {
             changed |= ensureModeWeaponsAvailable(client, 1);
         } else if (cfg.enabled2) {
@@ -377,29 +456,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
 
         return changed;
-    }
-
-    private boolean restoreDefaultSlotIfNotOccupied(Minecraft client, int defaultSlot, Item defaultItem) {
-        LocalPlayer player = client.player;
-        if (player == null) return false;
-        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
-
-        if (cfg.enabled5) {
-            int bowSlot = (cfg.bowSlot5 >= 1 && cfg.bowSlot5 <= 9) ? (cfg.bowSlot5 - 1) : 2;
-            int railSlot = (cfg.railSlot5 >= 1 && cfg.railSlot5 <= 9) ? (cfg.railSlot5 - 1) : 5;
-            int cartSlot = (cfg.tntCartSlot5 >= 1 && cfg.tntCartSlot5 <= 9) ? (cfg.tntCartSlot5 - 1) : 6;
-            if (defaultSlot == bowSlot || defaultSlot == railSlot || defaultSlot == cartSlot) {
-                return false;
-            }
-        }
-
-        Inventory inv = player.getInventory();
-        ItemStack current = inv.getItem(defaultSlot);
-        if (current.is(defaultItem)) {
-            return false;
-        }
-
-        return ensureItemInSlotFromBackpack(client, defaultSlot, s -> s.is(defaultItem));
     }
 
     private boolean ensureModeWeaponsAvailable(Minecraft client, int modeIndex) {
@@ -414,39 +470,55 @@ public class AttributeSwapMod implements ClientModInitializer {
                 int slotA = Mth.clamp(cfg.primarySlot1 - 1, 0, 8);
                 changed |= ensureItemInSlotFromBackpack(client, slotA, this::isSpearItem);
             }
-            if (findInHotbar(inv, s -> s.is(Items.MACE)) < 0) {
-                int slotB = Mth.clamp(cfg.secondarySlot1 - 1, 0, 8);
-                changed |= ensureItemInSlotFromBackpack(client, slotB, s -> s.is(Items.MACE));
-            }
+            int slotB = Mth.clamp(cfg.secondarySlot1 - 1, 0, 8);
+            changed |= ensurePreferredMaceInSlot(client, slotB, "density");
         } else if (modeIndex == 2) {
-            if (findInHotbar(inv, s -> s.is(Items.ELYTRA)) < 0 && !player.getItemBySlot(EquipmentSlot.CHEST).is(Items.ELYTRA)) {
-                int slotA = Mth.clamp(cfg.primarySlot2 - 1, 0, 8);
-                changed |= ensureItemInSlotFromBackpack(client, slotA, s -> s.is(Items.ELYTRA));
-            }
-            if (findInHotbar(inv, s -> s.is(Items.MACE)) < 0) {
-                int slotB = Mth.clamp(cfg.secondarySlot2 - 1, 0, 8);
-                changed |= ensureItemInSlotFromBackpack(client, slotB, s -> s.is(Items.MACE));
-            }
+            int slotB = Mth.clamp(cfg.secondarySlot2 - 1, 0, 8);
+            changed |= ensurePreferredMaceInSlot(client, slotB, "density");
         } else if (modeIndex == 3) {
             if (findInHotbar(inv, this::isSwordOrAxe) < 0) {
                 int slotA = Mth.clamp(cfg.primarySlot3 - 1, 0, 8);
                 changed |= ensureItemInSlotFromBackpack(client, slotA, this::isSwordOrAxe);
             }
-            if (findInHotbar(inv, s -> s.is(Items.MACE)) < 0) {
-                int slotB = Mth.clamp(cfg.secondarySlot3 - 1, 0, 8);
-                changed |= ensureItemInSlotFromBackpack(client, slotB, s -> s.is(Items.MACE));
-            }
+            int slotB = Mth.clamp(cfg.secondarySlot3 - 1, 0, 8);
+            changed |= ensurePreferredMaceInSlot(client, slotB, "breach");
         } else if (modeIndex == 4) {
             if (findInHotbar(inv, s -> s.is(Items.TRIDENT)) < 0) {
                 int slotA = Mth.clamp(cfg.primarySlot4 - 1, 0, 8);
                 changed |= ensureItemInSlotFromBackpack(client, slotA, s -> s.is(Items.TRIDENT));
             }
-            if (findInHotbar(inv, s -> s.is(Items.MACE)) < 0) {
-                int slotB = Mth.clamp(cfg.secondarySlot4 - 1, 0, 8);
-                changed |= ensureItemInSlotFromBackpack(client, slotB, s -> s.is(Items.MACE));
-            }
+            int slotB = Mth.clamp(cfg.secondarySlot4 - 1, 0, 8);
+            changed |= ensurePreferredMaceInSlot(client, slotB, "density");
         }
         return changed;
+    }
+
+    /**
+     * 智能把指定附魔（"breach" 或 "density"）的重锤换进目标快捷栏槽位；
+     * 如果当前槽位已经是对应附魔的重锤则不动；如果背包有更匹配的附魔重锤会自动换出来。
+     */
+    private boolean ensurePreferredMaceInSlot(Minecraft client, int targetHotbarSlot, String preferredEnchant) {
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null || targetHotbarSlot < 0 || targetHotbarSlot >= 9) {
+            return false;
+        }
+        Inventory inv = player.getInventory();
+        ItemStack current = inv.getItem(targetHotbarSlot);
+        if (current.is(Items.MACE) && getEnchantmentLevel(current, preferredEnchant) > 0) {
+            return false;
+        }
+
+        // 先在背包里找带指定附魔的重锤
+        if (ensureItemInSlotFromBackpack(client, targetHotbarSlot,
+                s -> s.is(Items.MACE) && getEnchantmentLevel(s, preferredEnchant) > 0)) {
+            return true;
+        }
+
+        // 如果目标格位连重锤都没有，再退而求其次找任意重锤
+        if (!current.is(Items.MACE)) {
+            return ensureItemInSlotFromBackpack(client, targetHotbarSlot, s -> s.is(Items.MACE));
+        }
+        return false;
     }
 
     private boolean ensureItemInSlotFromBackpack(Minecraft client, int targetHotbarSlot, Predicate<ItemStack> matcher) {
@@ -1196,7 +1268,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         } catch (Exception ignored) {}
 
-        // 兜底：若烟花就在玩家贴身范围内且玩家正在滑翔，一并清除
         return player.isFallFlying() && rocket.distanceToSqr(player) <= 6.25;
     }
 
@@ -1526,9 +1597,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         ItemStack stackA = player.getInventory().getItem(slotA);
         ItemStack stackB = (slotB >= 0 && slotB < 9) ? player.getInventory().getItem(slotB) : ItemStack.EMPTY;
 
-        // =====================================================================
-        // Mode 1: Spear Mace
-        // =====================================================================
+        // Mode 1: Spear Mace (优先 Density 重锤)
         if (cfg.enabled1) {
             if (currentItem.is(Items.MACE)) {
                 if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) {
@@ -1549,7 +1618,8 @@ public class AttributeSwapMod implements ClientModInitializer {
 
             if (isSpearItem(stackA) || isSpearItem(stackB)) {
                 int spearSlot = isSpearItem(stackA) ? slotA : slotB;
-                int followUpSlot = (spearSlot == slotA) ? slotB : slotA;
+                int densityMace = findPreferredMaceSlot(player, "density");
+                int followUpSlot = (densityMace >= 0) ? densityMace : ((spearSlot == slotA) ? slotB : slotA);
                 syncSlotToServer(client, spearSlot);
                 if (followUpSlot >= 0 && followUpSlot < 9 && followUpSlot != spearSlot) {
                     attackSlot = spearSlot;
@@ -1563,12 +1633,10 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         }
 
-        // =====================================================================
-        // Mode 3: Breach Sword Mace
-        // =====================================================================
+        // Mode 3: Breach Sword Mace (优先 Breach 重锤)
         if (cfg.enabled3) {
             int swordSlot = isSwordOrAxe(stackA) ? slotA : (isSwordOrAxe(stackB) ? slotB : findSwordOrAxeSlot(player));
-            int maceSlot = stackB.is(Items.MACE) ? slotB : (stackA.is(Items.MACE) ? slotA : findMaceSlot(player));
+            int maceSlot = findPreferredMaceSlot(player, "breach");
             if (maceSlot < 0 || swordSlot < 0) return;
 
             int restoreWeaponSlot = (currentSlot == swordSlot || isSwordOrAxe(currentItem)) ? currentSlot : swordSlot;
@@ -1585,12 +1653,10 @@ public class AttributeSwapMod implements ClientModInitializer {
             return;
         }
 
-        // =====================================================================
-        // Mode 4: Trident Mace
-        // =====================================================================
+        // Mode 4: Trident Mace (优先 Density 重锤)
         if (cfg.enabled4) {
             int tridentSlot = stackA.is(Items.TRIDENT) ? slotA : (stackB.is(Items.TRIDENT) ? slotB : findTridentSlot(player));
-            int maceSlot = stackB.is(Items.MACE) ? slotB : (stackA.is(Items.MACE) ? slotA : findMaceSlot(player));
+            int maceSlot = findPreferredMaceSlot(player, "density");
             if (maceSlot < 0) return;
 
             if (currentItem.is(Items.TRIDENT) && (riptideBoostWindowTicks > 0 || !player.onGround())) {
@@ -1613,11 +1679,8 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         }
 
-        // =====================================================================
-        // Mode 2: Elytra Mace（完全恢复原有切重锤逻辑 + 命中时直接把身上烟花推进清零）
-        // =====================================================================
+        // Mode 2: Elytra Mace (优先 Density 重锤 + 命中时清除烟花推进)
         if (cfg.enabled2) {
-            // 只要在 Mode 2 下砸到敌人（或攻击瞬间），直接把身上烟花推进清零，保证 Wind Burst 正常弹飞
             if (client.hitResult != null && client.hitResult.getType() == HitResult.Type.ENTITY) {
                 clearAttachedFireworkBoost(client);
             }
@@ -1626,15 +1689,9 @@ public class AttributeSwapMod implements ClientModInitializer {
                 return;
             }
 
-            int targetMaceSlot = slotA;
-            int targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
-            if (stackB.is(Items.MACE)) {
-                targetMaceSlot = slotB;
-                targetReturnSlot = slotA;
-            } else if (stackA.is(Items.MACE)) {
-                targetMaceSlot = slotA;
-                targetReturnSlot = (slotB >= 0 && slotB < 9) ? slotB : currentSlot;
-            }
+            int densityMace = findPreferredMaceSlot(player, "density");
+            int targetMaceSlot = (densityMace >= 0) ? densityMace : (stackB.is(Items.MACE) ? slotB : slotA);
+            int targetReturnSlot = (currentSlot != targetMaceSlot) ? currentSlot : ((slotB >= 0 && slotB < 9) ? slotB : slotA);
 
             syncSlotToServer(client, targetMaceSlot);
             attackSlot = targetMaceSlot;
@@ -1664,11 +1721,18 @@ public class AttributeSwapMod implements ClientModInitializer {
         return -1;
     }
 
-    private int findMaceSlot(Player player) {
+    private int findPreferredMaceSlot(Player player, String preferredEnchant) {
+        int fallback = -1;
         for (int i = 0; i < 9; i++) {
-            if (player.getInventory().getItem(i).is(Items.MACE)) return i;
+            ItemStack s = player.getInventory().getItem(i);
+            if (s.is(Items.MACE)) {
+                if (getEnchantmentLevel(s, preferredEnchant) > 0) {
+                    return i;
+                }
+                if (fallback < 0) fallback = i;
+            }
         }
-        return -1;
+        return fallback;
     }
 
     private int findSwordOrAxeSlot(Player player) {
@@ -1705,7 +1769,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         sendEnabledState();
         if (client.player != null) {
             String displayName = (presetName == null || presetName.isBlank()) ? "未命名预设" : presetName;
-            String suffix = closedMode5 ? "（已自动关闭TNT矿车并退回鞘翅/金苹果/金胡萝卜）" : "";
+            String suffix = closedMode5 ? "（已自动关闭TNT矿车并恢复当前默认配装）" : "";
             String equipTip = "";
             if (swappedOrRestored) {
                 equipTip = enabled ? " §e[已同步配装]" : " §b[已恢复默认配装]";
@@ -1723,6 +1787,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         if (toggleKey3 != null) toggleKey3.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key3));
         if (toggleKey4 != null) toggleKey4.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key4));
         if (toggleKey5 != null) toggleKey5.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.key5));
+        if (loadoutSwitchKey != null) loadoutSwitchKey.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.loadoutSwitchKey));
         if (emergencySupplyKey != null) emergencySupplyKey.setKey(InputConstants.Type.KEYBOARD.getOrCreate(cfg.emergencyKey));
         KeyMapping.resetMapping();
     }
