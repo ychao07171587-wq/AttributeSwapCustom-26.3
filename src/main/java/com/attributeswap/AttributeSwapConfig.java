@@ -9,6 +9,7 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.util.Arrays;
 
 public class AttributeSwapConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -18,6 +19,73 @@ public class AttributeSwapConfig {
             .toFile();
 
     public static AttributeSwapConfig INSTANCE = new AttributeSwapConfig();
+
+    // =========================================================================
+    //  两套可自定义 PvP 默认配装枚举
+    // =========================================================================
+    public enum LoadoutItem {
+        EMPTY("留空 / 不调整"),
+        // 武器
+        SWORD("剑 (Sword)"),
+        AXE("斧头 (Axe)"),
+        MACE("重锤 (任意 Mace)"),
+        MACE_BREACH("破甲重锤 (Breach Mace)"),
+        MACE_DENSITY("致密重锤 (Density Mace)"),
+        SPEAR("长矛 (Spear)"),
+        TRIDENT("三叉戟 (Trident)"),
+        BOW("弓 (Bow)"),
+        // 工具
+        PICKAXE("镐子 (Pickaxe)"),
+        // PvP 功能与生存道具
+        SHIELD("盾牌 (Shield)"),
+        COBWEB("蜘蛛网 (Cobweb)"),
+        WATER_BUCKET("水桶 (Water Bucket)"),
+        ELYTRA("鞘翅 (Elytra)"),
+        FIREWORK("烟花火箭 (Firework)"),
+        WIND_CHARGE("风弹 (Wind Charge)"),
+        ENDER_PEARL("末影珍珠 (Ender Pearl)"),
+        GOLDEN_APPLE("金苹果 (Golden Apple)"),
+        ENCHANTED_GOLDEN_APPLE("附魔金苹果 (Notch Apple)"),
+        GOLDEN_CARROT("金胡萝卜 (Golden Carrot)"),
+        RAIL("铁轨 (Rail)"),
+        TNT_MINECART("TNT 矿车 (TNT Minecart)");
+
+        public final String displayName;
+
+        LoadoutItem(String displayName) {
+            this.displayName = displayName;
+        }
+    }
+
+    // 当前选中的默认配装（1 = 配装1[前期无鞘翅], 2 = 配装2[后期有鞘翅]）
+    public int activeLoadout = 2;
+    public int loadoutSwitchKey = InputConstants.KEY_O;
+
+    // 配装 1：前期 / 无鞘翅默认 9 格
+    public String[] defaultLoadout1 = new String[]{
+            LoadoutItem.SWORD.name(),          // 1
+            LoadoutItem.AXE.name(),            // 2
+            LoadoutItem.COBWEB.name(),         // 3
+            LoadoutItem.WATER_BUCKET.name(),   // 4
+            LoadoutItem.ENDER_PEARL.name(),    // 5
+            LoadoutItem.GOLDEN_APPLE.name(),   // 6
+            LoadoutItem.GOLDEN_CARROT.name(),  // 7
+            LoadoutItem.PICKAXE.name(),        // 8
+            LoadoutItem.SHIELD.name()          // 9
+    };
+
+    // 配装 2：后期 / 有鞘翅默认 9 格
+    public String[] defaultLoadout2 = new String[]{
+            LoadoutItem.SWORD.name(),          // 1
+            LoadoutItem.FIREWORK.name(),       // 2
+            LoadoutItem.COBWEB.name(),         // 3
+            LoadoutItem.SPEAR.name(),          // 4
+            LoadoutItem.ENDER_PEARL.name(),    // 5
+            LoadoutItem.GOLDEN_APPLE.name(),   // 6
+            LoadoutItem.GOLDEN_CARROT.name(),  // 7
+            LoadoutItem.MACE_DENSITY.name(),   // 8
+            LoadoutItem.WIND_CHARGE.name()     // 9
+    };
 
     // 5 组预设开关（Mode 1~4 互斥，Mode 5 独立可叠加）
     public boolean enabled1 = false;
@@ -40,7 +108,7 @@ public class AttributeSwapConfig {
     public String name4 = "Trident Mace";
     public String name5 = "Insta-Cart";
 
-    // Mode 1~4 主/副快捷栏槽位（1-9，默认对应：1=剑, 3=鞘翅, 4=长矛/三叉戟, 8=重锤）
+    // Mode 1~4 主/副快捷栏槽位（1-9）
     public int primarySlot1 = 4;
     public int secondarySlot1 = 8;
 
@@ -53,7 +121,7 @@ public class AttributeSwapConfig {
     public int primarySlot4 = 4;
     public int secondarySlot4 = 8;
 
-    // Mode 5 瞬爆矿车槽位（1-9，默认：3=弓, 6=铁轨, 7=TNT矿车）
+    // Mode 5 瞬爆矿车槽位（1-9）
     public int bowSlot5 = 3;
     public int railSlot5 = 6;
     public int tntCartSlot5 = 7;
@@ -73,6 +141,23 @@ public class AttributeSwapConfig {
     public int lowDurabilityPercent = 20;
     public int healthyDurabilityPercent = 85;
     public int supplyHotbarSlot = 9;
+
+    public LoadoutItem getLoadoutItem(int loadoutIndex, int slotIndex) {
+        String[] arr = (loadoutIndex == 1) ? defaultLoadout1 : defaultLoadout2;
+        if (arr == null || slotIndex < 0 || slotIndex >= arr.length) return LoadoutItem.EMPTY;
+        try {
+            return LoadoutItem.valueOf(arr[slotIndex]);
+        } catch (Exception e) {
+            return LoadoutItem.EMPTY;
+        }
+    }
+
+    public void setLoadoutItem(int loadoutIndex, int slotIndex, LoadoutItem item) {
+        String[] arr = (loadoutIndex == 1) ? defaultLoadout1 : defaultLoadout2;
+        if (arr != null && slotIndex >= 0 && slotIndex < arr.length) {
+            arr[slotIndex] = (item != null ? item : LoadoutItem.EMPTY).name();
+        }
+    }
 
     public static void load() {
         if (CONFIG_FILE.exists()) {
@@ -105,6 +190,20 @@ public class AttributeSwapConfig {
     }
 
     private void sanitize() {
+        if (activeLoadout != 1 && activeLoadout != 2) activeLoadout = 2;
+        if (loadoutSwitchKey == 0) loadoutSwitchKey = InputConstants.KEY_O;
+
+        defaultLoadout1 = ensureLoadoutArray(defaultLoadout1, new String[]{
+                LoadoutItem.SWORD.name(), LoadoutItem.AXE.name(), LoadoutItem.COBWEB.name(),
+                LoadoutItem.WATER_BUCKET.name(), LoadoutItem.ENDER_PEARL.name(), LoadoutItem.GOLDEN_APPLE.name(),
+                LoadoutItem.GOLDEN_CARROT.name(), LoadoutItem.PICKAXE.name(), LoadoutItem.SHIELD.name()
+        });
+        defaultLoadout2 = ensureLoadoutArray(defaultLoadout2, new String[]{
+                LoadoutItem.SWORD.name(), LoadoutItem.FIREWORK.name(), LoadoutItem.COBWEB.name(),
+                LoadoutItem.SPEAR.name(), LoadoutItem.ENDER_PEARL.name(), LoadoutItem.GOLDEN_APPLE.name(),
+                LoadoutItem.GOLDEN_CARROT.name(), LoadoutItem.MACE_DENSITY.name(), LoadoutItem.WIND_CHARGE.name()
+        });
+
         if (name1 == null || name1.isBlank()) name1 = "Spear Mace";
         if (name2 == null || name2.isBlank()) name2 = "Elytra Mace";
         if (name3 == null || name3.isBlank()) name3 = "Breach Sword Mace";
@@ -143,6 +242,20 @@ public class AttributeSwapConfig {
             healthyDurabilityPercent = 85;
         }
         supplyHotbarSlot = clampSlot(supplyHotbarSlot, 9);
+    }
+
+    private static String[] ensureLoadoutArray(String[] arr, String[] fallback) {
+        if (arr == null || arr.length != 9) {
+            return Arrays.copyOf(fallback, 9);
+        }
+        for (int i = 0; i < 9; i++) {
+            try {
+                LoadoutItem.valueOf(arr[i]);
+            } catch (Exception e) {
+                arr[i] = fallback[i];
+            }
+        }
+        return arr;
     }
 
     private static int clampSlot(int slot, int fallback) {
