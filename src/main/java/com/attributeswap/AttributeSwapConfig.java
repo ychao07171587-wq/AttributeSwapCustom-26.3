@@ -145,6 +145,8 @@ public class AttributeSwapConfig {
     // 智能自动落地水 (Auto MLG) 配置
     public boolean autoMlgEnabled = true;
     public float autoMlgMinDamage = 4.0f; // 预计摔落扣血 >= 4 点 (2颗心) 时触发
+    // 空中静止/无操作接管时间阈值（单位：tick，20 tick = 1 秒，默认 4 tick = 0.2 秒）
+    public int autoMlgIdleOverrideTicks = 4;
 
     public LoadoutItem getLoadoutItem(int loadoutIndex, int slotIndex) {
         String[] arr = (loadoutIndex == 1) ? defaultLoadout1 : defaultLoadout2;
@@ -248,6 +250,7 @@ public class AttributeSwapConfig {
         supplyHotbarSlot = clampSlot(supplyHotbarSlot, 9);
 
         if (autoMlgMinDamage < 1.0f || autoMlgMinDamage > 40.0f) autoMlgMinDamage = 4.0f;
+        if (autoMlgIdleOverrideTicks < 1 || autoMlgIdleOverrideTicks > 40) autoMlgIdleOverrideTicks = 4;
     }
 
     private static String[] ensureLoadoutArray(String[] arr, String[] fallback) {
