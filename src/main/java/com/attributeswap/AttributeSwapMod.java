@@ -574,7 +574,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  智能自动落地水 (Auto MLG Water Bucket) —— 不锁视角，仅负责切水桶/放水/收水/切回
+    //  智能自动落地水 (Auto MLG) —— >= 4.0 伤害触发 + 不锁视角 + 稳定收水 + Spear Dashing 避让
     // =========================================================================
 
     private void tickAutoMlg(Minecraft client) {
@@ -585,19 +585,25 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
 
-        // 1. 若已经放下了水，等待玩家落水安全后自动收回并切回原武器
+        // 1. 已经放出了水：确认变成空桶后再尝试收回，直到真正变回水桶或超时
         if (autoMlgStage == 1) {
             autoMlgTimer++;
-            boolean safeToPickup = autoMlgTimer >= 2 && (player.isInWater() || player.onGround() || autoMlgTimer >= 14);
-            if (safeToPickup && autoMlgPlacedPos != null) {
+            boolean isHoldingEmptyBucket = autoMlgToolSlot >= 0 && autoMlgToolSlot < 9
+                    && player.getInventory().getItem(autoMlgToolSlot).is(Items.BUCKET);
+            boolean safeToPickup = autoMlgTimer >= 2 && (player.isInWater() || player.onGround() || autoMlgTimer >= 10);
+
+            if (safeToPickup && isHoldingEmptyBucket && autoMlgPlacedPos != null) {
                 if (autoMlgToolSlot >= 0 && autoMlgToolSlot < 9) {
                     syncSlotToServer(client, autoMlgToolSlot);
-                    // 不改视角，直接按你当前的低头视角用 useItem 收水
+                    // 不改视角，按当前视角用 useItem 收水
                     client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
                 }
-                restoreAutoMlgSlot(client);
-                resetAutoMlgState();
-            } else if (autoMlgTimer >= 25) {
+                boolean pickedUp = player.getInventory().getItem(autoMlgToolSlot).is(Items.WATER_BUCKET);
+                if (pickedUp || autoMlgTimer >= 18) {
+                    restoreAutoMlgSlot(client);
+                    resetAutoMlgState();
+                }
+            } else if (!isHoldingEmptyBucket || autoMlgTimer >= 22) {
                 restoreAutoMlgSlot(client);
                 resetAutoMlgState();
             }
@@ -611,12 +617,17 @@ public class AttributeSwapMod implements ClientModInitializer {
             return;
         }
 
-        // 2. 开关与高空 PvP 模式防冲突检查（仅在鞘翅滑翔/激流窗口/手持重锤俯冲/连招中避让）
+        // 2. 开关与高空 PvP 模式防冲突检查
         if (!cfg.autoMlgEnabled || !client.mouseHandler.isMouseGrabbed()) return;
         if (player.isFallFlying() || riptideBoostWindowTicks > 0 || comboStage != 0 || tntCartStage != 0 || supplyMode != 0) {
             return;
         }
+        // 手持重锤俯冲时避让
         if ((cfg.enabled1 || cfg.enabled2 || cfg.enabled4) && player.getMainHandItem().is(Items.MACE)) {
+            return;
+        }
+        // 正在进行 Spear Dashing（手持长矛且在空中，Lunge 会重置摔落高度）时避让
+        if (cfg.enabled1 && isSpearItem(player.getMainHandItem())) {
             return;
         }
         if (player.onGround() || player.isInWater() || player.isInLava() || player.getAbilities().flying) {
@@ -624,13 +635,14 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
         if (player.getDeltaMovement().y >= -0.25) return;
 
-        // 3. 计算预计摔落扣血量（计入摔落保护 Feather Falling 减伤）
-        float estimatedDamage = estimateFallDamage(player);
-        if (estimatedDamage < cfg.autoMlgMinDamage) return;
-
-        // 4. 检测脚下方块距离（5.0 格内触发）
+        // 3. 检测脚下方块距离（5.0 格内触发）
         BlockHitResult groundHit = findGroundBelowPlayer(client, player, 5.0);
         if (groundHit == null) return;
+
+        // 4. 计算真正落地时会扣除的伤害（当前 fallDistance + 到地面的剩余高度），必须 >= 4.0（2颗心）才触发
+        double remainingDist = Math.max(0.0, player.getY() - (groundHit.getBlockPos().getY() + 1.0));
+        float estimatedDamage = estimateFallDamage(player, remainingDist);
+        if (estimatedDamage < 4.0f) return;
 
         // 5. 下界保护（细雪桶 / 蜘蛛网）
         boolean isNetherLike = client.level.dimension() == Level.NETHER;
@@ -714,11 +726,11 @@ public class AttributeSwapMod implements ClientModInitializer {
         autoMlgUsedBlockPlace = false;
     }
 
-    private float estimateFallDamage(LocalPlayer player) {
-        double fallDist = player.fallDistance;
-        if (fallDist <= 3.0) return 0.0f;
+    private float estimateFallDamage(LocalPlayer player, double remainingDistToGround) {
+        double totalFallDist = player.fallDistance + remainingDistToGround;
+        if (totalFallDist <= 3.0) return 0.0f;
 
-        float rawDamage = (float) (fallDist - 3.0);
+        float rawDamage = (float) (totalFallDist - 3.0);
 
         ItemStack boots = player.getItemBySlot(EquipmentSlot.FEET);
         int ffLevel = getEnchantmentLevel(boots, "feather_falling");
