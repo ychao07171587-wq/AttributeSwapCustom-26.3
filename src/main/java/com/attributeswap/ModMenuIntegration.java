@@ -146,8 +146,8 @@ public class ModMenuIntegration implements ModMenuApi {
             tntCategory.addEntry(entryBuilder.startIntSlider(Component.literal("Mode 5 TNT矿车格位 (1-9)"), cfg.tntCartSlot5, 1, 9)
                     .setDefaultValue(7).setSaveConsumer(val -> cfg.tntCartSlot5 = val).build());
 
-            // 5. 头顶血条 HUD 与应急补给
-            ConfigCategory hudAndSupply = builder.getOrCreateCategory(Component.literal("血条 HUD 与应急补给"));
+            // 5. 头顶血条 HUD 与应急补给 & 自动落地水
+            ConfigCategory hudAndSupply = builder.getOrCreateCategory(Component.literal("血条 HUD / 应急补给 / 落地水"));
             hudAndSupply.addEntry(entryBuilder.startDoubleField(Component.literal("玩家血条显示距离 (格)"), cfg.playerHealthBarRange)
                     .setDefaultValue(20.0).setMin(1.0).setMax(64.0)
                     .setSaveConsumer(val -> cfg.playerHealthBarRange = val).build());
@@ -170,6 +170,12 @@ public class ModMenuIntegration implements ModMenuApi {
                     .setDefaultValue(85).setSaveConsumer(val -> cfg.healthyDurabilityPercent = val).build());
             hudAndSupply.addEntry(entryBuilder.startIntSlider(Component.literal("背包补给临时借用格位 (1-9)"), cfg.supplyHotbarSlot, 1, 9)
                     .setDefaultValue(9).setSaveConsumer(val -> cfg.supplyHotbarSlot = val).build());
+
+            hudAndSupply.addEntry(entryBuilder.startBooleanToggle(Component.literal("开启智能自动落地水 (Auto MLG)"), cfg.autoMlgEnabled)
+                    .setDefaultValue(true).setSaveConsumer(val -> cfg.autoMlgEnabled = val).build());
+            hudAndSupply.addEntry(entryBuilder.startFloatField(Component.literal("自动落地水触发阈值 (预计扣血点数)"), cfg.autoMlgMinDamage)
+                    .setDefaultValue(4.0f).setMin(1.0f).setMax(20.0f)
+                    .setSaveConsumer(val -> cfg.autoMlgMinDamage = val).build());
 
             builder.setSavingRunnable(() -> {
                 AttributeSwapConfig.save();
