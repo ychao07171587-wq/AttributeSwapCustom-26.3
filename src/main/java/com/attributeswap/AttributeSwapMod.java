@@ -91,6 +91,14 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static int supplySwappedBackpackSlot = -1;
     private static int alertCooldownTicks = 0;
 
+    // 智能自动落地水 (Auto MLG) 状态
+    private static int autoMlgStage = 0;
+    private static int autoMlgTimer = 0;
+    private static int autoMlgOriginalSlot = -1;
+    private static int autoMlgToolSlot = -1;
+    private static int autoMlgSwappedBackpackSlot = -1;
+    private static BlockPos autoMlgPlacedPos = null;
+
     private static LivingEntity hudTrackedTarget = null;
     private static float displayedHealthRatio = 1.0f;
     private static float damageTrailRatio = 1.0f;
@@ -145,6 +153,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             syncKeyMappingsFromConfig();
             sendEnabledState();
             resetEmergencySupplyState();
+            resetAutoMlgState();
             hudTrackedTarget = null;
             hudHoldTicks = 0;
         });
@@ -206,6 +215,7 @@ public class AttributeSwapMod implements ClientModInitializer {
                 resetCombo();
                 resetTntCartState();
                 resetEmergencySupplyState();
+                resetAutoMlgState();
                 pearlDoubleClickTimer = 0;
                 pendingWindChargeUse = false;
                 wasHoldingBowUse = false;
@@ -222,6 +232,7 @@ public class AttributeSwapMod implements ClientModInitializer {
 
             updateHudTrackedTarget(client);
             tickEmergencyAlertAndSupply(client);
+            tickAutoMlg(client);
             checkAutoChestplateOnGround(client);
             checkTridentReleaseState(client);
             checkBowReleaseTrigger(client);
@@ -425,10 +436,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             LoadoutItem desired = cfg.getLoadoutItem(cfg.activeLoadout, i);
             Predicate<ItemStack> matcher = getMatcherForLoadoutItem(desired);
             if (matcher != null) {
-                if (desired == LoadoutItem.MACE_BREACH) {
-                    changed |= ensureItemInSlotFromBackpack(client, i, matcher)
-                            || ensureItemInSlotFromBackpack(client, i, s -> s.is(Items.MACE));
-                } else if (desired == LoadoutItem.MACE_DENSITY) {
+                if (desired == LoadoutItem.MACE_BREACH || desired == LoadoutItem.MACE_DENSITY) {
                     changed |= ensureItemInSlotFromBackpack(client, i, matcher)
                             || ensureItemInSlotFromBackpack(client, i, s -> s.is(Items.MACE));
                 } else {
@@ -493,10 +501,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         return changed;
     }
 
-    /**
-     * 智能把指定附魔（"breach" 或 "density"）的重锤换进目标快捷栏槽位；
-     * 如果当前槽位已经是对应附魔的重锤则不动；如果背包有更匹配的附魔重锤会自动换出来。
-     */
     private boolean ensurePreferredMaceInSlot(Minecraft client, int targetHotbarSlot, String preferredEnchant) {
         LocalPlayer player = client.player;
         if (player == null || client.gameMode == null || targetHotbarSlot < 0 || targetHotbarSlot >= 9) {
@@ -508,13 +512,11 @@ public class AttributeSwapMod implements ClientModInitializer {
             return false;
         }
 
-        // 先在背包里找带指定附魔的重锤
         if (ensureItemInSlotFromBackpack(client, targetHotbarSlot,
                 s -> s.is(Items.MACE) && getEnchantmentLevel(s, preferredEnchant) > 0)) {
             return true;
         }
 
-        // 如果目标格位连重锤都没有，再退而求其次找任意重锤
         if (!current.is(Items.MACE)) {
             return ensureItemInSlotFromBackpack(client, targetHotbarSlot, s -> s.is(Items.MACE));
         }
@@ -564,6 +566,176 @@ public class AttributeSwapMod implements ClientModInitializer {
             case 5 -> cfg.name5;
             default -> "预设";
         };
+    }
+
+    // =========================================================================
+    //  智能自动落地水 (Auto MLG Water Bucket) —— 不干扰 Spear/Elytra/Trident Mace
+    // =========================================================================
+
+    private void tickAutoMlg(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null || client.level == null || client.gameMode == null) {
+            resetAutoMlgState();
+            return;
+        }
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+
+        // 1. 若已经放下了水，等待玩家落水安全后自动收回并切回原武器
+        if (autoMlgStage == 1) {
+            autoMlgTimer++;
+            boolean safeToPickup = player.isInWater() || player.onGround() || autoMlgTimer >= 12;
+            if (safeToPickup && autoMlgPlacedPos != null) {
+                if (autoMlgToolSlot >= 0 && autoMlgToolSlot < 9) {
+                    syncSlotToServer(client, autoMlgToolSlot);
+                    BlockHitResult pickupHit = new BlockHitResult(
+                            Vec3.atCenterOf(autoMlgPlacedPos),
+                            Direction.UP,
+                            autoMlgPlacedPos,
+                            false
+                    );
+                    client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, pickupHit);
+                }
+                restoreAutoMlgSlot(client);
+                resetAutoMlgState();
+            } else if (autoMlgTimer >= 25) {
+                restoreAutoMlgSlot(client);
+                resetAutoMlgState();
+            }
+            return;
+        } else if (autoMlgStage == 2) {
+            autoMlgTimer++;
+            if (autoMlgTimer >= 2) {
+                restoreAutoMlgSlot(client);
+                resetAutoMlgState();
+            }
+            return;
+        }
+
+        // 2. 开关与高空 PvP 模式防冲突检查
+        if (!cfg.autoMlgEnabled || !client.mouseHandler.isMouseGrabbed()) return;
+        if (cfg.enabled1 || cfg.enabled2 || cfg.enabled4) return;
+        if (player.isFallFlying() || riptideBoostWindowTicks > 0 || comboStage != 0 || tntCartStage != 0 || supplyMode != 0) {
+            return;
+        }
+        if (player.onGround() || player.isInWater() || player.isInLava() || player.getAbilities().flying) {
+            return;
+        }
+        if (player.getDeltaMovement().y >= -0.25) return;
+
+        // 3. 计算预计摔落扣血量（计入摔落保护 Feather Falling 减伤）
+        float estimatedDamage = estimateFallDamage(player);
+        if (estimatedDamage < cfg.autoMlgMinDamage) return;
+
+        // 4. 检测脚下方块距离（在快落地、距离地面 <= 3.8 格时才触发）
+        BlockHitResult groundHit = findGroundBelowPlayer(client, player, 3.8);
+        if (groundHit == null) return;
+
+        // 5. 判断是否在地狱（超温暖维度：水桶会蒸发，优先使用细雪桶/蜘蛛网保命）
+        boolean isNetherLike = client.level.dimensionType().ultraWarm();
+        if (isNetherLike) {
+            if (tryUseHotbarOrBackpackItem(client, s -> s.is(Items.POWDER_SNOW_BUCKET), groundHit, 2)) {
+                return;
+            }
+            if (tryUseHotbarOrBackpackItem(client, s -> s.is(Items.COBWEB), groundHit, 2)) {
+                return;
+            }
+            return;
+        }
+
+        // 6. 正常维度：自动切出水桶放水并在落地后自动收回
+        tryUseHotbarOrBackpackItem(client, s -> s.is(Items.WATER_BUCKET), groundHit, 1);
+    }
+
+    private boolean tryUseHotbarOrBackpackItem(Minecraft client, Predicate<ItemStack> matcher,
+                                              BlockHitResult groundHit, int nextStage) {
+        LocalPlayer player = client.player;
+        if (player == null || client.gameMode == null) return false;
+        Inventory inv = player.getInventory();
+        AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
+
+        int hotbarSlot = findInHotbar(inv, matcher);
+        int backpackSlot = -1;
+        if (hotbarSlot < 0) {
+            backpackSlot = findInBackpack(inv, matcher);
+            if (backpackSlot < 0) return false;
+        }
+
+        autoMlgOriginalSlot = inv.getSelectedSlot();
+        if (hotbarSlot >= 0) {
+            autoMlgToolSlot = hotbarSlot;
+            autoMlgSwappedBackpackSlot = -1;
+        } else {
+            int tempSlot = (cfg.supplyHotbarSlot >= 1 && cfg.supplyHotbarSlot <= 9)
+                    ? (cfg.supplyHotbarSlot - 1)
+                    : autoMlgOriginalSlot;
+            swapBackpackAndHotbarSlot(client, backpackSlot, tempSlot);
+            autoMlgToolSlot = tempSlot;
+            autoMlgSwappedBackpackSlot = backpackSlot;
+        }
+
+        syncSlotToServer(client, autoMlgToolSlot);
+        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, groundHit);
+
+        autoMlgPlacedPos = groundHit.getBlockPos().relative(groundHit.getDirection());
+        autoMlgStage = nextStage;
+        autoMlgTimer = 0;
+        return true;
+    }
+
+    private void restoreAutoMlgSlot(Minecraft client) {
+        LocalPlayer player = client.player;
+        if (player == null) return;
+        if (autoMlgSwappedBackpackSlot >= 0 && autoMlgToolSlot >= 0) {
+            swapBackpackAndHotbarSlot(client, autoMlgSwappedBackpackSlot, autoMlgToolSlot);
+        }
+        if (autoMlgOriginalSlot >= 0 && autoMlgOriginalSlot < 9) {
+            syncSlotToServer(client, autoMlgOriginalSlot);
+        }
+    }
+
+    private static void resetAutoMlgState() {
+        autoMlgStage = 0;
+        autoMlgTimer = 0;
+        autoMlgOriginalSlot = -1;
+        autoMlgToolSlot = -1;
+        autoMlgSwappedBackpackSlot = -1;
+        autoMlgPlacedPos = null;
+    }
+
+    private float estimateFallDamage(LocalPlayer player) {
+        double fallDist = player.fallDistance;
+        if (fallDist <= 3.0) return 0.0f;
+
+        float rawDamage = (float) (fallDist - 3.0);
+
+        ItemStack boots = player.getItemBySlot(EquipmentSlot.FEET);
+        int ffLevel = getEnchantmentLevel(boots, "feather_falling");
+        if (ffLevel > 0) {
+            float reduction = Math.min(0.8f, ffLevel * 0.12f);
+            rawDamage *= (1.0f - reduction);
+        }
+        return rawDamage;
+    }
+
+    private BlockHitResult findGroundBelowPlayer(Minecraft client, LocalPlayer player, double maxCheckDist) {
+        if (client.level == null) return null;
+        BlockPos start = player.blockPosition();
+        int maxSteps = Mth.ceil(maxCheckDist);
+        for (int i = 1; i <= maxSteps; i++) {
+            BlockPos checkPos = start.below(i);
+            if (!client.level.getBlockState(checkPos).getCollisionShape(client.level, checkPos).isEmpty()) {
+                double distToTop = player.getY() - (checkPos.getY() + 1.0);
+                if (distToTop >= 0.0 && distToTop <= maxCheckDist) {
+                    return new BlockHitResult(
+                            new Vec3(player.getX(), checkPos.getY() + 1.0, player.getZ()),
+                            Direction.UP,
+                            checkPos,
+                            false
+                    );
+                }
+            }
+        }
+        return null;
     }
 
     // =========================================================================
