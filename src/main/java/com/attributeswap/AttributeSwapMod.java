@@ -101,6 +101,10 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static int autoMlgSwappedBackpackSlot = -1;
     private static BlockPos autoMlgPlacedPos = null;
     private static boolean autoMlgUsedBlockPlace = false;
+    private static int spearDashSafeTicks = 0;
+    private static int airIdleTicks = 0;
+    private static float lastMlgYaw = 0.0f;
+    private static float lastMlgPitch = 0.0f;
 
     private static LivingEntity hudTrackedTarget = null;
     private static float displayedHealthRatio = 1.0f;
@@ -575,7 +579,12 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  智能自动落地水 (Auto MLG) —— 计入保护附魔+抗性提升，不会扣血就不触发 + 稳定收水 + 不锁视角
+    //  智能自动落地水 (Auto MLG)
+    //  - 空中静止/无操作超过 0.5 秒自动接管落地水（穿透武器与 Mode 1 保护）
+    //  - 落点水平距离 <= 1.5 格才放水（防视角只滑一半扔到远处）
+    //  - 放水变空桶后，等你本人真正收回水变回 WATER_BUCKET 才切回原武器
+    //  - 计入保护附魔 + 抗性提升，不会扣血就不触发
+    //  - Mode 1 零干扰保护（Spear / Wind Charge / Mace）
     // =========================================================================
 
     private void tickAutoMlg(Minecraft client) {
@@ -586,27 +595,35 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
 
-        // 1. 已经放出了水：确认变成空桶后再尝试收回，直到真正变回水桶或超时
+        // 1. 已经放出了水：
+        //    - 只要槽位还是空桶 (BUCKET)，就一直保持不切回武器，直到水真正收回变回 WATER_BUCKET
+        //    - 同时在视野/位置合适时协助自动收水，但就算没收到也不强行切回，等你本人收回水后再自动切回原武器
         if (autoMlgStage == 1) {
             autoMlgTimer++;
-            boolean isHoldingEmptyBucket = autoMlgToolSlot >= 0 && autoMlgToolSlot < 9
-                    && player.getInventory().getItem(autoMlgToolSlot).is(Items.BUCKET);
-            boolean safeToPickup = autoMlgTimer >= 2 && (player.isInWater() || player.onGround() || autoMlgTimer >= 10);
+            ItemStack toolStack = (autoMlgToolSlot >= 0 && autoMlgToolSlot < 9)
+                    ? player.getInventory().getItem(autoMlgToolSlot)
+                    : ItemStack.EMPTY;
 
-            if (safeToPickup && isHoldingEmptyBucket && autoMlgPlacedPos != null) {
-                if (autoMlgToolSlot >= 0 && autoMlgToolSlot < 9) {
-                    syncSlotToServer(client, autoMlgToolSlot);
-                    // 不改视角，按当前视角用 useItem 收水
-                    client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-                }
-                boolean pickedUp = player.getInventory().getItem(autoMlgToolSlot).is(Items.WATER_BUCKET);
-                if (pickedUp || autoMlgTimer >= 18) {
-                    restoreAutoMlgSlot(client);
-                    resetAutoMlgState();
-                }
-            } else if (!isHoldingEmptyBucket || autoMlgTimer >= 22) {
+            // 已经成功收回水（变回水桶） -> 自动切回原武器
+            if (toolStack.is(Items.WATER_BUCKET)) {
                 restoreAutoMlgSlot(client);
                 resetAutoMlgState();
+                return;
+            }
+
+            // 如果既不是空桶也不是水桶（例如你丢掉了桶/被替换了），直接释放状态不卡死
+            if (!toolStack.is(Items.BUCKET)) {
+                resetAutoMlgState();
+                return;
+            }
+
+            // 仍是空桶：先协助尝试自动收水（仅在前 12 tick 且刚入水/落地时尝试，不改视角）
+            boolean safeToPickup = autoMlgTimer >= 2 && autoMlgTimer <= 12
+                    && (player.isInWater() || player.onGround());
+            if (safeToPickup && autoMlgPlacedPos != null) {
+                syncSlotToServer(client, autoMlgToolSlot);
+                client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                // 收水后如果立刻变回水桶，下一 tick 会自动切回原武器；没收到则继续停在空桶等你手动收
             }
             return;
         } else if (autoMlgStage == 2) {
@@ -618,19 +635,70 @@ public class AttributeSwapMod implements ClientModInitializer {
             return;
         }
 
-        // 2. 开关与高空 PvP 模式防冲突检查
+        // 维护 Mode 1 (Spear / Wind Charge / Mace) 的安全保护计时器
+        if (player.onGround() || player.isInWater() || player.isInLava()) {
+            spearDashSafeTicks = 0;
+        } else {
+            int spearConfiguredSlot = Mth.clamp(cfg.primarySlot1 - 1, 0, 8);
+            int windConfiguredSlot = Mth.clamp(cfg.secondarySlot1 - 1, 0, 8);
+            int selected = player.getInventory().getSelectedSlot();
+            ItemStack mainHand = player.getMainHandItem();
+
+            boolean inMode1CombatItem = isSpearItem(mainHand)
+                    || mainHand.is(Items.WIND_CHARGE)
+                    || mainHand.is(Items.MACE)
+                    || (cfg.enabled1 && (selected == spearConfiguredSlot || selected == windConfiguredSlot));
+
+            if (cfg.enabled1 && inMode1CombatItem) {
+                spearDashSafeTicks = 16; // 0.8 秒保护期，整个 Spear Dashing -> 左键 -> 切重锤 流程零干扰
+            } else if (spearDashSafeTicks > 0) {
+                spearDashSafeTicks--;
+            }
+        }
+
+        // 维护空中“静止/无操作”检测（超过 10 tick ≈ 0.5 秒没动视角且没按键 -> 判定为放弃操作，准备落地水）
+        boolean hasAnyAction = player.onGround()
+                || player.isInWater()
+                || player.isInLava()
+                || client.options.keyAttack.isDown()
+                || client.options.keyUse.isDown()
+                || client.options.keyJump.isDown()
+                || client.options.keyUp.isDown()
+                || client.options.keyDown.isDown()
+                || client.options.keyLeft.isDown()
+                || client.options.keyRight.isDown()
+                || Math.abs(player.getYRot() - lastMlgYaw) > 0.35f
+                || Math.abs(player.getXRot() - lastMlgPitch) > 0.35f;
+
+        lastMlgYaw = player.getYRot();
+        lastMlgPitch = player.getXRot();
+
+        if (hasAnyAction) {
+            airIdleTicks = 0;
+        } else {
+            airIdleTicks++;
+        }
+        boolean isIdleOverride = airIdleTicks >= 10; // 0.5 秒完全没操作
+
+        // 2. 开关与防冲突检查（Mode 4 逻辑保持原样不动）
         if (!cfg.autoMlgEnabled || !client.mouseHandler.isMouseGrabbed()) return;
         if (player.isFallFlying() || riptideBoostWindowTicks > 0 || comboStage != 0 || tntCartStage != 0 || supplyMode != 0) {
             return;
         }
-        // 手持重锤俯冲时避让
-        if ((cfg.enabled1 || cfg.enabled2 || cfg.enabled4) && player.getMainHandItem().is(Items.MACE)) {
-            return;
+
+        // 只有“没有处于静止接管状态”时，才保护 Mode 1 连招 / 手持重锤 / 长矛 / 风弹
+        if (!isIdleOverride) {
+            if (spearDashSafeTicks > 0) {
+                return;
+            }
+            if (player.getMainHandItem().is(Items.MACE) || isSpearItem(player.getMainHandItem())) {
+                return;
+            }
+            if (cfg.enabled1 && player.getMainHandItem().is(Items.WIND_CHARGE)) {
+                return;
+            }
         }
-        // 正在进行 Spear Dashing（手持长矛且在空中，Lunge 会重置摔落高度）时避让
-        if (cfg.enabled1 && isSpearItem(player.getMainHandItem())) {
-            return;
-        }
+
         if (player.onGround() || player.isInWater() || player.isInLava() || player.getAbilities().flying) {
             return;
         }
@@ -645,20 +713,33 @@ public class AttributeSwapMod implements ClientModInitializer {
         float estimatedDamage = estimateFallDamage(player, remainingDist);
         if (estimatedDamage < 0.5f) return;
 
+        // 4.5 视角落点校验：只有当准星真正对准你脚下附近（水平距离 <= 1.5 格）时才放水
+        //     防止视角只滑了一半时把水放到远处，导致既扣血又要跑去捞水
+        if (!(client.hitResult instanceof BlockHitResult aimedHit) || aimedHit.getType() != HitResult.Type.BLOCK) {
+            return;
+        }
+        BlockPos placePos = aimedHit.getBlockPos().relative(aimedHit.getDirection());
+        double dx = (placePos.getX() + 0.5) - player.getX();
+        double dz = (placePos.getZ() + 0.5) - player.getZ();
+        double horizontalDistSq = dx * dx + dz * dz;
+        if (horizontalDistSq > 2.25) { // 1.5 * 1.5 = 2.25 格，超过脚下 1.5 格绝对不放水
+            return;
+        }
+
         // 5. 下界保护（细雪桶 / 蜘蛛网）
         boolean isNetherLike = client.level.dimension() == Level.NETHER;
         if (isNetherLike) {
-            if (tryUseHotbarOrBackpackItem(client, s -> s.is(Items.POWDER_SNOW_BUCKET), groundHit, 2, false)) {
+            if (tryUseHotbarOrBackpackItem(client, s -> s.is(Items.POWDER_SNOW_BUCKET), aimedHit, 2, false)) {
                 return;
             }
-            if (tryUseHotbarOrBackpackItem(client, s -> s.is(Items.COBWEB), groundHit, 2, true)) {
+            if (tryUseHotbarOrBackpackItem(client, s -> s.is(Items.COBWEB), aimedHit, 2, true)) {
                 return;
             }
             return;
         }
 
-        // 6. 正常维度：自动切出水桶 + useItem 放水（完全不改视角）
-        tryUseHotbarOrBackpackItem(client, s -> s.is(Items.WATER_BUCKET), groundHit, 1, false);
+        // 6. 正常维度：自动切出水桶 + useItem 放水（完全不改视角，且已确认水就在脚下 1.5 格内）
+        tryUseHotbarOrBackpackItem(client, s -> s.is(Items.WATER_BUCKET), aimedHit, 1, false);
     }
 
     private boolean tryUseHotbarOrBackpackItem(Minecraft client, Predicate<ItemStack> matcher,
@@ -725,6 +806,8 @@ public class AttributeSwapMod implements ClientModInitializer {
         autoMlgSwappedBackpackSlot = -1;
         autoMlgPlacedPos = null;
         autoMlgUsedBlockPlace = false;
+        spearDashSafeTicks = 0;
+        airIdleTicks = 0;
     }
 
     private float estimateFallDamage(LocalPlayer player, double remainingDistToGround) {
@@ -1918,7 +2001,14 @@ public class AttributeSwapMod implements ClientModInitializer {
     private boolean isSpearItem(ItemStack stack) {
         if (stack.isEmpty()) return false;
         Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
-        return id != null && id.getPath().contains("spear");
+        if (id != null) {
+            String path = id.getPath().toLowerCase();
+            if (path.contains("spear") || path.contains("lance") || path.contains("pike")) {
+                return true;
+            }
+        }
+        String displayName = stack.getHoverName().getString().toLowerCase();
+        return displayName.contains("spear") || displayName.contains("长矛") || displayName.contains("矛");
     }
 
     private int findWindChargeSlot(Player player) {
