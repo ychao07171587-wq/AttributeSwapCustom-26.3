@@ -25,6 +25,7 @@ import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.decoration.ArmorStand;
@@ -574,7 +575,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  智能自动落地水 (Auto MLG) —— >= 4.0 伤害触发 + 不锁视角 + 稳定收水 + Spear Dashing 避让
+    //  智能自动落地水 (Auto MLG) —— 计入保护附魔+抗性提升，不会扣血就不触发 + 稳定收水 + 不锁视角
     // =========================================================================
 
     private void tickAutoMlg(Minecraft client) {
@@ -639,10 +640,10 @@ public class AttributeSwapMod implements ClientModInitializer {
         BlockHitResult groundHit = findGroundBelowPlayer(client, player, 5.0);
         if (groundHit == null) return;
 
-        // 4. 计算真正落地时会扣除的伤害（当前 fallDistance + 到地面的剩余高度），必须 >= 4.0（2颗心）才触发
+        // 4. 计算算上保护附魔 + 抗性药水后的真正实际扣血：只要不会扣血（< 0.5 点），就不触发
         double remainingDist = Math.max(0.0, player.getY() - (groundHit.getBlockPos().getY() + 1.0));
         float estimatedDamage = estimateFallDamage(player, remainingDist);
-        if (estimatedDamage < 4.0f) return;
+        if (estimatedDamage < 0.5f) return;
 
         // 5. 下界保护（细雪桶 / 蜘蛛网）
         boolean isNetherLike = client.level.dimension() == Level.NETHER;
@@ -730,15 +731,35 @@ public class AttributeSwapMod implements ClientModInitializer {
         double totalFallDist = player.fallDistance + remainingDistToGround;
         if (totalFallDist <= 3.0) return 0.0f;
 
-        float rawDamage = (float) (totalFallDist - 3.0);
+        float damage = (float) (totalFallDist - 3.0);
 
-        ItemStack boots = player.getItemBySlot(EquipmentSlot.FEET);
-        int ffLevel = getEnchantmentLevel(boots, "feather_falling");
-        if (ffLevel > 0) {
-            float reduction = Math.min(0.8f, ffLevel * 0.12f);
-            rawDamage *= (1.0f - reduction);
+        // 1. 计入全身装备的「摔落保护 (Feather Falling)」和「保护 (Protection)」附魔减伤
+        int epf = 0;
+        EquipmentSlot[] armorSlots = {
+                EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
+        };
+        for (EquipmentSlot slot : armorSlots) {
+            ItemStack piece = player.getItemBySlot(slot);
+            if (piece.isEmpty()) continue;
+            int ff = getEnchantmentLevel(piece, "feather_falling");
+            int prot = getEnchantmentLevel(piece, "protection");
+            // 摔落保护每级 3 点 EPF，普通保护每级 1 点 EPF，上限 20 点（最高减伤 80%）
+            epf += ff * 3 + prot;
         }
-        return rawDamage;
+        epf = Math.min(20, epf);
+        if (epf > 0) {
+            damage *= (1.0f - (epf * 0.04f));
+        }
+
+        // 2. 计入「抗性提升 (Resistance)」药水减伤（每级减伤 20%）
+        var resistance = player.getEffect(MobEffects.RESISTANCE);
+        if (resistance != null) {
+            int amp = resistance.getAmplifier() + 1;
+            float resReduction = Math.min(0.8f, amp * 0.2f);
+            damage *= (1.0f - resReduction);
+        }
+
+        return damage;
     }
 
     private BlockHitResult findGroundBelowPlayer(Minecraft client, LocalPlayer player, double maxCheckDist) {
