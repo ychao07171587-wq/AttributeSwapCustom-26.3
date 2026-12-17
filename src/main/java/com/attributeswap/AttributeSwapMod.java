@@ -630,8 +630,8 @@ public class AttributeSwapMod implements ClientModInitializer {
         BlockHitResult groundHit = findGroundBelowPlayer(client, player, 3.8);
         if (groundHit == null) return;
 
-        // 5. 判断是否在地狱（超温暖维度：水桶会蒸发，优先使用细雪桶/蜘蛛网保命）
-        boolean isNetherLike = client.level.dimensionType().ultraWarm();
+        // 5. 判断是否在地狱（水桶会蒸发，优先使用细雪桶/蜘蛛网保命）
+        boolean isNetherLike = client.level.dimension() == net.minecraft.world.level.Level.NETHER;
         if (isNetherLike) {
             if (tryUseHotbarOrBackpackItem(client, s -> s.is(Items.POWDER_SNOW_BUCKET), groundHit, 2)) {
                 return;
