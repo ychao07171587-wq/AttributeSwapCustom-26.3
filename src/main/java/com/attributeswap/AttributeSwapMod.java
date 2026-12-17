@@ -99,6 +99,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static int autoMlgToolSlot = -1;
     private static int autoMlgSwappedBackpackSlot = -1;
     private static BlockPos autoMlgPlacedPos = null;
+    private static boolean autoMlgUsedBlockPlace = false;
 
     private static LivingEntity hudTrackedTarget = null;
     private static float displayedHealthRatio = 1.0f;
@@ -573,7 +574,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  智能自动落地水 (Auto MLG Water Bucket) —— 离地 5.0 格放水、落地秒收
+    //  智能自动落地水 (Auto MLG Water Bucket) —— 不锁视角，仅负责切水桶/放水/收水/切回
     // =========================================================================
 
     private void tickAutoMlg(Minecraft client) {
@@ -587,17 +588,12 @@ public class AttributeSwapMod implements ClientModInitializer {
         // 1. 若已经放下了水，等待玩家落水安全后自动收回并切回原武器
         if (autoMlgStage == 1) {
             autoMlgTimer++;
-            boolean safeToPickup = player.isInWater() || player.onGround() || autoMlgTimer >= 12;
+            boolean safeToPickup = autoMlgTimer >= 2 && (player.isInWater() || player.onGround() || autoMlgTimer >= 14);
             if (safeToPickup && autoMlgPlacedPos != null) {
                 if (autoMlgToolSlot >= 0 && autoMlgToolSlot < 9) {
                     syncSlotToServer(client, autoMlgToolSlot);
-                    BlockHitResult pickupHit = new BlockHitResult(
-                            Vec3.atCenterOf(autoMlgPlacedPos),
-                            Direction.UP,
-                            autoMlgPlacedPos,
-                            false
-                    );
-                    client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, pickupHit);
+                    // 不改视角，直接按你当前的低头视角用 useItem 收水
+                    client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
                 }
                 restoreAutoMlgSlot(client);
                 resetAutoMlgState();
@@ -632,28 +628,28 @@ public class AttributeSwapMod implements ClientModInitializer {
         float estimatedDamage = estimateFallDamage(player);
         if (estimatedDamage < cfg.autoMlgMinDamage) return;
 
-        // 4. 检测脚下方块距离（放宽至 5.0 格，防止高空自由落体速度过快漏判）
+        // 4. 检测脚下方块距离（5.0 格内触发）
         BlockHitResult groundHit = findGroundBelowPlayer(client, player, 5.0);
         if (groundHit == null) return;
 
-        // 5. 判断是否在地狱（水桶会蒸发，优先使用细雪桶/蜘蛛网保命）
+        // 5. 下界保护（细雪桶 / 蜘蛛网）
         boolean isNetherLike = client.level.dimension() == Level.NETHER;
         if (isNetherLike) {
-            if (tryUseHotbarOrBackpackItem(client, s -> s.is(Items.POWDER_SNOW_BUCKET), groundHit, 2)) {
+            if (tryUseHotbarOrBackpackItem(client, s -> s.is(Items.POWDER_SNOW_BUCKET), groundHit, 2, false)) {
                 return;
             }
-            if (tryUseHotbarOrBackpackItem(client, s -> s.is(Items.COBWEB), groundHit, 2)) {
+            if (tryUseHotbarOrBackpackItem(client, s -> s.is(Items.COBWEB), groundHit, 2, true)) {
                 return;
             }
             return;
         }
 
-        // 6. 正常维度：自动切出水桶放水并在落地后自动收回
-        tryUseHotbarOrBackpackItem(client, s -> s.is(Items.WATER_BUCKET), groundHit, 1);
+        // 6. 正常维度：自动切出水桶 + useItem 放水（完全不改视角）
+        tryUseHotbarOrBackpackItem(client, s -> s.is(Items.WATER_BUCKET), groundHit, 1, false);
     }
 
     private boolean tryUseHotbarOrBackpackItem(Minecraft client, Predicate<ItemStack> matcher,
-                                              BlockHitResult groundHit, int nextStage) {
+                                               BlockHitResult groundHit, int nextStage, boolean isBlockItem) {
         LocalPlayer player = client.player;
         if (player == null || client.gameMode == null) return false;
         Inventory inv = player.getInventory();
@@ -667,6 +663,8 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
 
         autoMlgOriginalSlot = inv.getSelectedSlot();
+        autoMlgUsedBlockPlace = isBlockItem;
+
         if (hotbarSlot >= 0) {
             autoMlgToolSlot = hotbarSlot;
             autoMlgSwappedBackpackSlot = -1;
@@ -679,8 +677,15 @@ public class AttributeSwapMod implements ClientModInitializer {
             autoMlgSwappedBackpackSlot = backpackSlot;
         }
 
+        // 切到水桶
         syncSlotToServer(client, autoMlgToolSlot);
-        client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, groundHit);
+
+        // 水桶/细雪桶用 useItem，方块（蜘蛛网）用 useItemOn，完全不改动你的视角
+        if (isBlockItem) {
+            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, groundHit);
+        } else {
+            client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+        }
 
         autoMlgPlacedPos = groundHit.getBlockPos().relative(groundHit.getDirection());
         autoMlgStage = nextStage;
@@ -706,6 +711,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         autoMlgToolSlot = -1;
         autoMlgSwappedBackpackSlot = -1;
         autoMlgPlacedPos = null;
+        autoMlgUsedBlockPlace = false;
     }
 
     private float estimateFallDamage(LocalPlayer player) {
