@@ -181,6 +181,11 @@ public class ModMenuIntegration implements ModMenuApi {
                     .setDefaultValue(4)
                     .setSaveConsumer(val -> cfg.autoMlgIdleOverrideTicks = val)
                     .build());
+            hudAndSupply.addEntry(entryBuilder.startBooleanToggle(
+                            Component.literal("显示模组提醒字幕 (Overlay)"), cfg.showOverlayMessages)
+                    .setDefaultValue(true)
+                    .setSaveConsumer(val -> cfg.showOverlayMessages = val)
+                    .build());
 
             builder.setSavingRunnable(() -> {
                 AttributeSwapConfig.save();
