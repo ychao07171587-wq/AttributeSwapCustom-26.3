@@ -33,12 +33,16 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.FireworkRocketEntity;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
+import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
@@ -116,6 +120,12 @@ public class AttributeSwapMod implements ClientModInitializer {
     private static Field cachedFireworkAttachedField = null;
     private static Field cachedFireworkLifeField = null;
     private static Field cachedFireworkLifetimeField = null;
+
+    private static void sendOverlay(LocalPlayer player, Component message) {
+        if (player != null && AttributeSwapConfig.INSTANCE.showOverlayMessages) {
+            player.sendOverlayMessage(message);
+        }
+    }
 
     @Override
     public void onInitializeClient() {
@@ -317,7 +327,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         boolean changed = syncHotbarToDefaultAndActiveModes(client);
         String name = (cfg.activeLoadout == 1) ? "配装 1 (前期/无鞘翅)" : "配装 2 (后期/有鞘翅)";
         String tip = changed ? " §e[已自动同步快捷栏]" : "";
-        player.sendOverlayMessage(Component.literal("§b[默认配装] §f已切换至 §a" + name + tip));
+        sendOverlay(player, Component.literal("§b[默认配装] §f已切换至 §a" + name + tip));
     }
 
     private Predicate<ItemStack> getMatcherForLoadoutItem(LoadoutItem item) {
@@ -482,7 +492,6 @@ public class AttributeSwapMod implements ClientModInitializer {
         boolean changed = false;
 
         if (modeIndex == 1) {
-            // Mode 1: 严格尊重配置的 4=Spear, 9=Wind Charge (Spear Dashing)，绝不用重锤顶掉风弹
             if (findInHotbar(inv, this::isSpearItem) < 0) {
                 int slotA = Mth.clamp(cfg.primarySlot1 - 1, 0, 8);
                 changed |= ensureItemInSlotFromBackpack(client, slotA, this::isSpearItem);
@@ -581,13 +590,11 @@ public class AttributeSwapMod implements ClientModInitializer {
 
     // =========================================================================
     //  智能自动落地水 (Auto MLG)
+    //  - 跳过可含水方块（树叶、楼梯、栅栏等），但允许半砖 (SlabBlock) 正常放水
     //  - 紧急情况检测：只监测俯仰角 XRot 快速向下转动，立刻无视连招保护准备落地水
     //  - 可自定义空中静止/无操作接管时间阈值 (cfg.autoMlgIdleOverrideTicks)
     //  - 高空动态检测距离 (5.5 ~ 9.5 格)，防高速下落穿模
-    //  - 落点水平距离 <= 1.8 格才放水（防视角只滑一半扔到远处）
-    //  - 放水变空桶后，等你本人真正收回水变回 WATER_BUCKET 才切回原武器
-    //  - 计入保护附魔 + 抗性提升，不会扣血就不触发
-    //  - Mode 1 零干扰保护（Spear / Wind Charge / Mace）
+    //  - 落点水平距离 <= 1.8 格才放水
     // =========================================================================
 
     private void tickAutoMlg(Minecraft client) {
@@ -598,35 +605,28 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
         AttributeSwapConfig cfg = AttributeSwapConfig.INSTANCE;
 
-        // 1. 已经放出了水：
-        //    - 只要槽位还是空桶 (BUCKET)，就一直保持不切回武器，直到水真正收回变回 WATER_BUCKET
-        //    - 同时在视野/位置合适时协助自动收水，但就算没收到也不强行切回，等你本人收回水后再自动切回原武器
         if (autoMlgStage == 1) {
             autoMlgTimer++;
             ItemStack toolStack = (autoMlgToolSlot >= 0 && autoMlgToolSlot < 9)
                     ? player.getInventory().getItem(autoMlgToolSlot)
                     : ItemStack.EMPTY;
 
-            // 已经成功收回水（变回水桶） -> 自动切回原武器
             if (toolStack.is(Items.WATER_BUCKET)) {
                 restoreAutoMlgSlot(client);
                 resetAutoMlgState();
                 return;
             }
 
-            // 如果既不是空桶也不是水桶（例如你丢掉了桶/被替换了），直接释放状态不卡死
             if (!toolStack.is(Items.BUCKET)) {
                 resetAutoMlgState();
                 return;
             }
 
-            // 仍是空桶：先协助尝试自动收水（仅在前 12 tick 且刚入水/落地时尝试，不改视角）
             boolean safeToPickup = autoMlgTimer >= 2 && autoMlgTimer <= 12
                     && (player.isInWater() || player.onGround());
             if (safeToPickup && autoMlgPlacedPos != null) {
                 syncSlotToServer(client, autoMlgToolSlot);
                 client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-                // 收水后如果立刻变回水桶，下一 tick 会自动切回原武器；没收到则继续停在空桶等你手动收
             }
             return;
         } else if (autoMlgStage == 2) {
@@ -638,7 +638,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             return;
         }
 
-        // 维护 Mode 1 (Spear / Wind Charge / Mace) 的安全保护计时器
         if (player.onGround() || player.isInWater() || player.isInLava()) {
             spearDashSafeTicks = 0;
         } else {
@@ -653,29 +652,25 @@ public class AttributeSwapMod implements ClientModInitializer {
                     || (cfg.enabled1 && (selected == spearConfiguredSlot || selected == windConfiguredSlot));
 
             if (cfg.enabled1 && inMode1CombatItem) {
-                spearDashSafeTicks = 16; // 0.8 秒保护期，整个 Spear Dashing -> 左键 -> 切重锤 流程零干扰
+                spearDashSafeTicks = 16;
             } else if (spearDashSafeTicks > 0) {
                 spearDashSafeTicks--;
             }
         }
 
-        // === 新增：紧急情况检测（只监测俯仰角 XRot 快速向下转动） ===
+        // 紧急情况检测：只监测俯仰角 XRot 快速向下转动
         float currentYaw = player.getYRot();
         float currentPitch = player.getXRot();
-        // 在 Minecraft 中，往下看时 pitch (XRot) 会增大（正下方为 +90.0f）
         float pitchDeltaDown = currentPitch - lastMlgPitch;
 
         if (player.onGround() || player.isInWater() || player.isInLava()) {
             emergencyLookDownTicks = 0;
         } else if (pitchDeltaDown >= 18.0f && currentPitch >= 45.0f) {
-            // 单 tick 向下猛甩 >= 18°，且当前视角已经偏向下方（>= 45°）
-            // 立刻进入紧急落地水准备状态，持续 20 tick (1 秒)
             emergencyLookDownTicks = 20;
         } else if (emergencyLookDownTicks > 0) {
             emergencyLookDownTicks--;
         }
 
-        // 维护空中“静止/无操作”检测（读取 cfg.autoMlgIdleOverrideTicks，默认 4 tick ≈ 0.2 秒）
         boolean hasAnyAction = player.onGround()
                 || player.isInWater()
                 || player.isInLava()
@@ -699,16 +694,13 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
         int idleThreshold = Mth.clamp(cfg.autoMlgIdleOverrideTicks, 1, 40);
         boolean isIdleOverride = airIdleTicks >= idleThreshold;
-        // 只要“静止接管”或“紧急快速低头”任一满足，就强制无视 Mode 1 / 风弹 / 长矛保护，直接准备落地水！
         boolean forceMlgOverride = isIdleOverride || emergencyLookDownTicks > 0;
 
-        // 2. 开关与防冲突检查（Mode 4 逻辑保持原样不动）
         if (!cfg.autoMlgEnabled || !client.mouseHandler.isMouseGrabbed()) return;
         if (player.isFallFlying() || riptideBoostWindowTicks > 0 || comboStage != 0 || tntCartStage != 0 || supplyMode != 0) {
             return;
         }
 
-        // 只有“既不是静止接管，也不是紧急快速低头”时，才保护 Mode 1 连招 / 手持重锤 / 长矛 / 风弹
         if (!forceMlgOverride) {
             if (spearDashSafeTicks > 0) {
                 return;
@@ -726,31 +718,42 @@ public class AttributeSwapMod implements ClientModInitializer {
         }
         if (player.getDeltaMovement().y >= -0.25) return;
 
-        // 3. 动态检测脚下方块距离：基础 5.5 格，速度越快触发越早（最高 9.5 格），防止极限速度穿模摔死
         double fallSpeed = Math.abs(player.getDeltaMovement().y);
         double dynamicCheckDist = Mth.clamp(5.5 + fallSpeed * 2.0, 5.5, 9.5);
         BlockHitResult groundHit = findGroundBelowPlayer(client, player, dynamicCheckDist);
         if (groundHit == null) return;
 
-        // 4. 计算算上保护附魔 + 抗性药水后的真正实际扣血：只要不会扣血（< 0.5 点），就不触发
         double remainingDist = Math.max(0.0, player.getY() - (groundHit.getBlockPos().getY() + 1.0));
         float estimatedDamage = estimateFallDamage(player, remainingDist);
         if (estimatedDamage < 0.5f) return;
 
-        // 4.5 视角落点校验：只有当准星真正对准你脚下附近（水平距离 <= 1.8 格）时才放水
-        //     防止视角只滑了一半时把水放到远处，导致既扣血又要跑去捞水
+        // 4.5 视角落点校验 + 跳过可含水方块（但允许半砖 SlabBlock）
         if (!(client.hitResult instanceof BlockHitResult aimedHit) || aimedHit.getType() != HitResult.Type.BLOCK) {
             return;
         }
-        BlockPos placePos = aimedHit.getBlockPos().relative(aimedHit.getDirection());
-        double dx = (placePos.getX() + 0.5) - player.getX();
-        double dz = (placePos.getZ() + 0.5) - player.getZ();
-        double horizontalDistSq = dx * dx + dz * dz;
-        if (horizontalDistSq > 3.24) { // 1.8 * 1.8 = 3.24 格，高速下落更稳
+
+        BlockState aimedState = client.level.getBlockState(aimedHit.getBlockPos());
+        if (aimedState.hasProperty(BlockStateProperties.WATERLOGGED)
+                && !aimedState.getValue(BlockStateProperties.WATERLOGGED)
+                && !(aimedState.getBlock() instanceof SlabBlock)) {
             return;
         }
 
-        // 5. 下界保护（细雪桶 / 蜘蛛网）
+        BlockPos placePos = aimedHit.getBlockPos().relative(aimedHit.getDirection());
+        BlockState placeState = client.level.getBlockState(placePos);
+        if (placeState.hasProperty(BlockStateProperties.WATERLOGGED)
+                && !placeState.getValue(BlockStateProperties.WATERLOGGED)
+                && !(placeState.getBlock() instanceof SlabBlock)) {
+            return;
+        }
+
+        double dx = (placePos.getX() + 0.5) - player.getX();
+        double dz = (placePos.getZ() + 0.5) - player.getZ();
+        double horizontalDistSq = dx * dx + dz * dz;
+        if (horizontalDistSq > 3.24) { // 1.8 * 1.8
+            return;
+        }
+
         boolean isNetherLike = client.level.dimension() == Level.NETHER;
         if (isNetherLike) {
             if (tryUseHotbarOrBackpackItem(client, s -> s.is(Items.POWDER_SNOW_BUCKET), aimedHit, 2, false)) {
@@ -762,7 +765,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             return;
         }
 
-        // 6. 正常维度：自动切出水桶 + useItem 放水（完全不改视角，且已确认水就在脚下 1.8 格内）
         tryUseHotbarOrBackpackItem(client, s -> s.is(Items.WATER_BUCKET), aimedHit, 1, false);
     }
 
@@ -795,10 +797,8 @@ public class AttributeSwapMod implements ClientModInitializer {
             autoMlgSwappedBackpackSlot = backpackSlot;
         }
 
-        // 切到水桶
         syncSlotToServer(client, autoMlgToolSlot);
 
-        // 水桶/细雪桶用 useItem，方块（蜘蛛网）用 useItemOn，完全不改动你的视角
         if (isBlockItem) {
             client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, groundHit);
         } else {
@@ -841,7 +841,6 @@ public class AttributeSwapMod implements ClientModInitializer {
 
         float damage = (float) (totalFallDist - 3.0);
 
-        // 1. 计入全身装备的「摔落保护 (Feather Falling)」和「保护 (Protection)」附魔减伤
         int epf = 0;
         EquipmentSlot[] armorSlots = {
                 EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
@@ -851,7 +850,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             if (piece.isEmpty()) continue;
             int ff = getEnchantmentLevel(piece, "feather_falling");
             int prot = getEnchantmentLevel(piece, "protection");
-            // 摔落保护每级 3 点 EPF，普通保护每级 1 点 EPF，上限 20 点（最高减伤 80%）
             epf += ff * 3 + prot;
         }
         epf = Math.min(20, epf);
@@ -859,7 +857,6 @@ public class AttributeSwapMod implements ClientModInitializer {
             damage *= (1.0f - (epf * 0.04f));
         }
 
-        // 2. 计入「抗性提升 (Resistance)」药水减伤（每级减伤 20%）
         var resistance = player.getEffect(MobEffects.RESISTANCE);
         if (resistance != null) {
             int amp = resistance.getAmplifier() + 1;
@@ -892,7 +889,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  极简像素 3D 微光头顶血条 HUD（随距离平滑等比例缩放：越远越小）
+    //  极简像素 3D 微光头顶血条 HUD
     // =========================================================================
 
     private static double getMaxAllowedHudDistance(LivingEntity entity) {
@@ -1307,19 +1304,19 @@ public class AttributeSwapMod implements ClientModInitializer {
 
         if (isLowHealth && lowGear != null) {
             float hearts = player.getHealth() / 2.0f;
-            player.sendOverlayMessage(Component.literal(
+            sendOverlay(player, Component.literal(
                     String.format("§c§l⚠ 残血(%.1f心) + %s 仅剩 %d%%！§e单击 [%s] 优先切食物回血",
                             hearts, lowGear.name, lowGear.percent, keyName)
             ));
             alertCooldownTicks = 18;
         } else if (isLowHealth) {
             float hearts = player.getHealth() / 2.0f;
-            player.sendOverlayMessage(Component.literal(
+            sendOverlay(player, Component.literal(
                     String.format("§c§l⚠ 生命值过低 (%.1f 颗心)！§e单击 [%s] 切换食物回血", hearts, keyName)
             ));
             alertCooldownTicks = 18;
         } else if (lowGear != null) {
-            player.sendOverlayMessage(Component.literal(
+            sendOverlay(player, Component.literal(
                     String.format("§c§l⚠ 装备快爆了: %s 仅剩 %d%% 耐久！§e单击 [%s] 切换经验瓶修补",
                             lowGear.name, lowGear.percent, keyName)
             ));
@@ -1358,7 +1355,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             return;
         }
 
-        player.sendOverlayMessage(Component.literal("§7[应急补给] 当前状态健康或背包无可用补给品"));
+        sendOverlay(player, Component.literal("§7[应急补给] 当前状态健康或背包无可用补给品"));
     }
 
     private boolean activateSupplyItem(Minecraft client, int targetMode) {
@@ -1371,14 +1368,32 @@ public class AttributeSwapMod implements ClientModInitializer {
         int foundBackpackSlot = -1;
 
         if (targetMode == 1) {
-            foundHotbarSlot = findInHotbar(inv, s -> s.is(Items.ENCHANTED_GOLDEN_APPLE) || s.is(Items.GOLDEN_APPLE));
+            // 第 1 优先级：附魔金苹果
+            foundHotbarSlot = findInHotbar(inv, s -> s.is(Items.ENCHANTED_GOLDEN_APPLE));
             if (foundHotbarSlot < 0) {
-                foundBackpackSlot = findInBackpack(inv, s -> s.is(Items.ENCHANTED_GOLDEN_APPLE) || s.is(Items.GOLDEN_APPLE));
+                foundBackpackSlot = findInBackpack(inv, s -> s.is(Items.ENCHANTED_GOLDEN_APPLE));
             }
+            // 第 2 优先级：金苹果
+            if (foundHotbarSlot < 0 && foundBackpackSlot < 0) {
+                foundHotbarSlot = findInHotbar(inv, s -> s.is(Items.GOLDEN_APPLE));
+                if (foundHotbarSlot < 0) {
+                    foundBackpackSlot = findInBackpack(inv, s -> s.is(Items.GOLDEN_APPLE));
+                }
+            }
+            // 第 3 优先级：金胡萝卜
             if (foundHotbarSlot < 0 && foundBackpackSlot < 0) {
                 foundHotbarSlot = findInHotbar(inv, s -> s.is(Items.GOLDEN_CARROT));
                 if (foundHotbarSlot < 0) {
                     foundBackpackSlot = findInBackpack(inv, s -> s.is(Items.GOLDEN_CARROT));
+                }
+            }
+            // 第 4 优先级：自动在快捷栏和背包里找最高饱和度的食物
+            if (foundHotbarSlot < 0 && foundBackpackSlot < 0) {
+                int bestSlot = findBestSaturationFoodSlot(inv);
+                if (bestSlot >= 0 && bestSlot < 9) {
+                    foundHotbarSlot = bestSlot;
+                } else if (bestSlot >= 9) {
+                    foundBackpackSlot = bestSlot;
                 }
             }
         } else {
@@ -1401,7 +1416,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             supplySwappedBackpackSlot = -1;
             syncSlotToServer(client, foundHotbarSlot);
             String itemName = inv.getItem(foundHotbarSlot).getHoverName().getString();
-            player.sendOverlayMessage(Component.literal("§a[应急补给] §f已直接切至快捷栏 " + (foundHotbarSlot + 1) + " 格: §e" + itemName));
+            sendOverlay(player, Component.literal("§a[应急补给] §f已直接切至快捷栏 " + (foundHotbarSlot + 1) + " 格: §e" + itemName));
             return true;
         }
 
@@ -1415,8 +1430,30 @@ public class AttributeSwapMod implements ClientModInitializer {
         syncSlotToServer(client, targetSlot);
 
         String itemName = inv.getItem(targetSlot).getHoverName().getString();
-        player.sendOverlayMessage(Component.literal("§a[应急补给] §f已从背包调取 §e" + itemName + " §f至第 " + (targetSlot + 1) + " 格（完成后自动归位）"));
+        sendOverlay(player, Component.literal("§a[应急补给] §f已从背包调取 §e" + itemName + " §f至第 " + (targetSlot + 1) + " 格（完成后自动归位）"));
         return true;
+    }
+
+    private int findBestSaturationFoodSlot(Inventory inv) {
+        int bestSlot = -1;
+        float bestSaturation = -1.0f;
+        int bestNutrition = -1;
+
+        for (int i = 0; i < 36; i++) {
+            ItemStack stack = inv.getItem(i);
+            if (stack.isEmpty()) continue;
+            FoodProperties food = stack.get(DataComponents.FOOD);
+            if (food == null) continue;
+
+            float sat = food.saturation();
+            int nut = food.nutrition();
+            if (sat > bestSaturation || (Float.compare(sat, bestSaturation) == 0 && nut > bestNutrition)) {
+                bestSaturation = sat;
+                bestNutrition = nut;
+                bestSlot = i;
+            }
+        }
+        return bestSlot;
     }
 
     private void restoreAfterEmergencySupply(Minecraft client, String tipMessage) {
@@ -1428,7 +1465,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             if (supplyOriginalHotbarSlot >= 0 && supplyOriginalHotbarSlot < 9) {
                 syncSlotToServer(client, supplyOriginalHotbarSlot);
             }
-            player.sendOverlayMessage(Component.literal(tipMessage));
+            sendOverlay(player, Component.literal(tipMessage));
         }
         resetEmergencySupplyState();
     }
@@ -1476,9 +1513,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     private boolean hasAnyEmergencyFood(LocalPlayer player) {
-        return hasAnyItem(player, s ->
-                s.is(Items.ENCHANTED_GOLDEN_APPLE) || s.is(Items.GOLDEN_APPLE) || s.is(Items.GOLDEN_CARROT)
-        );
+        return hasAnyItem(player, s -> s.has(DataComponents.FOOD));
     }
 
     private static class LowDurabilityInfo {
@@ -1547,7 +1582,7 @@ public class AttributeSwapMod implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  Mode 2 专用：清除绑定在玩家身上的烟花推进效果（不脱鞘翅、零冲突）
+    //  Mode 2 专用：清除绑定在玩家身上的烟花推进效果
     // =========================================================================
 
     private void clearAttachedFireworkBoost(Minecraft client) {
@@ -1685,7 +1720,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             clickContainerSlot(client, syncId, sourceContainerSlot, 0, ContainerInput.PICKUP);
         }
 
-        player.sendOverlayMessage(Component.literal("§b[自动护甲] §a落地已自动换回胸甲"));
+        sendOverlay(player, Component.literal("§b[自动护甲] §a落地已自动换回胸甲"));
     }
 
     private boolean isActiveElytraPreset() {
@@ -1922,7 +1957,7 @@ public class AttributeSwapMod implements ClientModInitializer {
         ItemStack stackA = player.getInventory().getItem(slotA);
         ItemStack stackB = (slotB >= 0 && slotB < 9) ? player.getInventory().getItem(slotB) : ItemStack.EMPTY;
 
-        // Mode 1: Spear Dashing / Spear Mace (严格遵守你设置的 4 和 9 槽位，不乱找其他重锤)
+        // Mode 1: Spear Dashing / Spear Mace
         if (cfg.enabled1) {
             if (currentItem.is(Items.MACE)) {
                 if (stackB.is(Items.WIND_CHARGE) && currentSlot != slotB) {
@@ -1955,7 +1990,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         }
 
-        // Mode 3: Breach Sword Mace (优先 Breach 重锤)
+        // Mode 3: Breach Sword Mace
         if (cfg.enabled3) {
             int swordSlot = isSwordOrAxe(stackA) ? slotA : (isSwordOrAxe(stackB) ? slotB : findSwordOrAxeSlot(player));
             int maceSlot = findPreferredMaceSlot(player, "breach");
@@ -1975,7 +2010,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             return;
         }
 
-        // Mode 4: Trident Mace (优先 Density 重锤)
+        // Mode 4: Trident Mace
         if (cfg.enabled4) {
             int tridentSlot = stackA.is(Items.TRIDENT) ? slotA : (stackB.is(Items.TRIDENT) ? slotB : findTridentSlot(player));
             int maceSlot = findPreferredMaceSlot(player, "density");
@@ -2001,7 +2036,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             }
         }
 
-        // Mode 2: Elytra Mace (优先 Density 重锤 + 命中时清除烟花推进)
+        // Mode 2: Elytra Mace
         if (cfg.enabled2) {
             if (client.hitResult != null && client.hitResult.getType() == HitResult.Type.ENTITY) {
                 clearAttachedFireworkBoost(client);
@@ -2103,7 +2138,7 @@ public class AttributeSwapMod implements ClientModInitializer {
             if (swappedOrRestored) {
                 equipTip = enabled ? " §e[已同步配装]" : " §b[已恢复默认配装]";
             }
-            client.player.sendOverlayMessage(
+            sendOverlay(client.player,
                     Component.literal("§6[" + displayName + "] §f" + (enabled ? "§a已开启" + suffix + equipTip : "§c已关闭" + equipTip))
             );
         }
