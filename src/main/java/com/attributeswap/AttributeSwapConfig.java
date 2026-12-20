@@ -148,6 +148,9 @@ public class AttributeSwapConfig {
     // 空中静止/无操作接管时间阈值（单位：tick，20 tick = 1 秒，默认 4 tick = 0.2 秒）
     public int autoMlgIdleOverrideTicks = 4;
 
+    // 是否显示屏幕中央的提醒字幕（Overlay 提示）
+    public boolean showOverlayMessages = true;
+
     public LoadoutItem getLoadoutItem(int loadoutIndex, int slotIndex) {
         String[] arr = (loadoutIndex == 1) ? defaultLoadout1 : defaultLoadout2;
         if (arr == null || slotIndex < 0 || slotIndex >= arr.length) return LoadoutItem.EMPTY;
@@ -213,61 +216,3 @@ public class AttributeSwapConfig {
         if (name1 == null || name1.isBlank()) name1 = "Spear Mace";
         if (name2 == null || name2.isBlank()) name2 = "Elytra Mace";
         if (name3 == null || name3.isBlank()) name3 = "Breach Sword Mace";
-        if (name4 == null || name4.isBlank()) name4 = "Trident Mace";
-        if (name5 == null || name5.isBlank()) name5 = "Insta-Cart";
-
-        if (key1 == 0) key1 = InputConstants.KEY_G;
-        if (key2 == 0) key2 = InputConstants.KEY_H;
-        if (key3 == 0) key3 = InputConstants.KEY_J;
-        if (key4 == 0) key4 = InputConstants.KEY_K;
-        if (key5 == 0) key5 = InputConstants.KEY_L;
-        if (emergencyKey == 0) emergencyKey = InputConstants.KEY_R;
-
-        primarySlot1 = clampSlot(primarySlot1, 4);
-        secondarySlot1 = clampSlot(secondarySlot1, 8);
-        primarySlot2 = clampSlot(primarySlot2, 3);
-        secondarySlot2 = clampSlot(secondarySlot2, 8);
-        primarySlot3 = clampSlot(primarySlot3, 1);
-        secondarySlot3 = clampSlot(secondarySlot3, 8);
-        primarySlot4 = clampSlot(primarySlot4, 4);
-        secondarySlot4 = clampSlot(secondarySlot4, 8);
-
-        bowSlot5 = clampSlot(bowSlot5, 3);
-        railSlot5 = clampSlot(railSlot5, 6);
-        tntCartSlot5 = clampSlot(tntCartSlot5, 7);
-
-        if (attackDelayTicks < 0) attackDelayTicks = 1;
-        if (postAttackHoldTicks < 1) postAttackHoldTicks = 2;
-
-        if (playerHealthBarRange <= 0.5) playerHealthBarRange = 20.0;
-        if (mobHealthBarRange <= 0.5) mobHealthBarRange = 6.0;
-
-        if (lowHealthHearts <= 0.5f) lowHealthHearts = 5.0f;
-        if (lowDurabilityPercent <= 0 || lowDurabilityPercent >= 100) lowDurabilityPercent = 20;
-        if (healthyDurabilityPercent <= lowDurabilityPercent || healthyDurabilityPercent > 100) {
-            healthyDurabilityPercent = 85;
-        }
-        supplyHotbarSlot = clampSlot(supplyHotbarSlot, 9);
-
-        if (autoMlgMinDamage < 1.0f || autoMlgMinDamage > 40.0f) autoMlgMinDamage = 4.0f;
-        if (autoMlgIdleOverrideTicks < 1 || autoMlgIdleOverrideTicks > 40) autoMlgIdleOverrideTicks = 4;
-    }
-
-    private static String[] ensureLoadoutArray(String[] arr, String[] fallback) {
-        if (arr == null || arr.length != 9) {
-            return Arrays.copyOf(fallback, 9);
-        }
-        for (int i = 0; i < 9; i++) {
-            try {
-                LoadoutItem.valueOf(arr[i]);
-            } catch (Exception e) {
-                arr[i] = fallback[i];
-            }
-        }
-        return arr;
-    }
-
-    private static int clampSlot(int slot, int fallback) {
-        return (slot >= 1 && slot <= 9) ? slot : fallback;
-    }
-}
